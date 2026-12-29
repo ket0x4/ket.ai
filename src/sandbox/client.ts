@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { CONFIG } from "../config";
+import logger from "../utils/logger";
 import type {
 	SandboxExecuteRequest,
 	SandboxExecuteResponse,
 	SandboxStreamEvent,
 } from "./contracts";
 import { readSseStream } from "./sse";
+
+const log = logger.child("SandboxClient");
 
 class SandboxClientError extends Error {
 	readonly status?: number;
@@ -56,7 +59,8 @@ function getUrl(endpoint: string): string {
 	return `${CONFIG.SANDBOX_URL.replace(/\/+$/, "")}${endpoint}`;
 }
 
-function cancelRemoteExecution(executionId: string): void {
+function cancelRemoteExecution(executionId: string, reason: string): void {
+	log.warn(`Cancelling remote sandbox execution '${executionId}' (${reason}).`);
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 3_000);
 	fetch(getUrl("/execute/cancel"), {
@@ -65,7 +69,12 @@ function cancelRemoteExecution(executionId: string): void {
 		body: JSON.stringify({ executionId }),
 		signal: controller.signal,
 	})
-		.catch(() => {})
+		.catch((err) => {
+			log.debug(
+				`Remote cancel request failed for '${executionId}':`,
+				err instanceof Error ? err.message : String(err),
+			);
+		})
 		.finally(() => clearTimeout(timer));
 }
 
@@ -81,20 +90,20 @@ async function fetchSandbox(
 	let timedOut = false;
 	let cancelSent = false;
 
-	const triggerCancel = () => {
+	const triggerCancel = (reason: string) => {
 		if (executionId && !cancelSent) {
 			cancelSent = true;
-			cancelRemoteExecution(executionId);
+			cancelRemoteExecution(executionId, reason);
 		}
 	};
 
 	const onExternalAbort = () => {
-		triggerCancel();
+		triggerCancel("aborted");
 	};
 
 	if (externalSignal) {
 		if (externalSignal.aborted) {
-			triggerCancel();
+			triggerCancel("already aborted");
 		} else {
 			externalSignal.addEventListener("abort", onExternalAbort, { once: true });
 		}
@@ -102,7 +111,7 @@ async function fetchSandbox(
 
 	const timeoutId = setTimeout(() => {
 		timedOut = true;
-		triggerCancel();
+		triggerCancel(`client timeout ${budgetMs}ms`);
 		controller.abort();
 	}, budgetMs);
 
@@ -129,6 +138,9 @@ async function fetchSandbox(
 		});
 		if (!response.ok) {
 			const text = await response.text().catch(() => "");
+			log.warn(
+				`Sandbox ${endpoint} returned HTTP ${response.status} (executionId=${executionId || "none"}).`,
+			);
 			throw new SandboxClientError(
 				`Sandbox returned HTTP ${response.status}: ${text}`,
 				response.status,

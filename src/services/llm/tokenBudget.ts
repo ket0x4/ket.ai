@@ -1,5 +1,8 @@
 import type { FunctionDeclaration } from "../../agent/types";
+import logger from "../../utils/logger";
 import type { ChatMessage } from "./types";
+
+const log = logger.child("TokenBudget");
 
 const COMPACT_TEXT_LIMIT = 1500;
 const COMPACT_TOOL_RESULT_LIMIT = 800;
@@ -290,7 +293,9 @@ export function fitMessagesToContextWindow(
 	);
 
 	// Stage 3: Last resort — aggressively trim any remaining oversized tool results
+	let aggressiveTrim = false;
 	if (tokens > inputTokenBudget) {
+		aggressiveTrim = true;
 		working = working.map((msg) =>
 			msg.role === "tool"
 				? compactToolMessage(msg, 400, AGGRESSIVE_TOOL_FIELD_LIMIT)
@@ -301,6 +306,10 @@ export function fitMessagesToContextWindow(
 		mediaCount = finalSize.mediaCount;
 		tokens = estimateTokens(totalChars, mediaCount, ratio);
 	}
+
+	log.info(
+		`Compacted context: ~${initialTokens} -> ~${tokens} tokens (budget=${inputTokenBudget}, droppedTurns=${droppedTurns}${aggressiveTrim ? ", aggressiveToolTrim=true" : ""}).`,
+	);
 
 	return {
 		messages: working,

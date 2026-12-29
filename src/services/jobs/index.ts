@@ -28,9 +28,14 @@ class BackgroundJobManager {
 		}
 
 		this.inFlightLocks.add(key);
+		const startedAt = Date.now();
+		logger.debug(`[Jobs] Started background job '${key}'.`);
 		const promise = (async () => {
 			try {
 				await fn();
+				logger.debug(
+					`[Jobs] Completed background job '${key}' in ${Date.now() - startedAt}ms.`,
+				);
 			} catch (err) {
 				logger.error(`[Jobs] Background job '${key}' failed:`, err);
 			} finally {
@@ -54,6 +59,9 @@ class BackgroundJobManager {
 
 	startMaintenanceLoop(): void {
 		if (this.maintenanceTimer) return;
+		logger.info(
+			`[Jobs] Starting maintenance scheduler (${this.maintenanceTasks.length} task(s), interval=60m).`,
+		);
 		this.maintenanceTimer = setInterval(() => {
 			if (this.shuttingDown) return;
 			for (const task of this.maintenanceTasks) {

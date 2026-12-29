@@ -95,23 +95,33 @@ export async function cleanupNoisyMemories(
 
 	try {
 		const targetChatIds = chatId ? [chatId] : Repository.getMemoryChatIds();
+		logger.info(
+			`[Memory Cleanup] Starting audit across ${targetChatIds.length} chat(s)${chatId ? ` (chat=${chatId})` : ""}...`,
+		);
 
 		for (const currentChatId of targetChatIds) {
 			const memories = Repository.getMemories(currentChatId);
 			if (memories.length === 0) continue;
 
 			chatsProcessed++;
+			let chatDeleted = 0;
 			for (let i = 0; i < memories.length; i += CLEANUP_BATCH_SIZE) {
 				const batch = memories.slice(i, i + CLEANUP_BATCH_SIZE);
 				evaluated += batch.length;
 				try {
-					deleted += await auditBatch(currentChatId, batch);
+					chatDeleted += await auditBatch(currentChatId, batch);
 				} catch (error) {
 					logger.error(
 						`[Memory Cleanup] Batch audit failed for chat ${currentChatId}:`,
 						error,
 					);
 				}
+			}
+			deleted += chatDeleted;
+			if (chatDeleted > 0) {
+				logger.info(
+					`[Memory Cleanup] Chat ${currentChatId}: removed ${chatDeleted}/${memories.length} memories.`,
+				);
 			}
 		}
 

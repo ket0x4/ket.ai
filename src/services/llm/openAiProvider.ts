@@ -41,6 +41,7 @@ function recordUsage(
 	usage: LlmUsage | undefined,
 	usageContext?: LlmUsageContext,
 	defaultCallType: "chat" | "structured" = "chat",
+	durationMs?: number,
 ): void {
 	if (!usage) return;
 	const callType = usageContext?.callType ?? defaultCallType;
@@ -48,8 +49,10 @@ function recordUsage(
 		usage.promptTokens > 0
 			? Math.round((usage.cachedTokens / usage.promptTokens) * 100)
 			: 0;
+	const timing =
+		typeof durationMs === "number" ? ` duration=${durationMs}ms` : "";
 	logger.info(
-		`[LLM Usage] model=${CONFIG.OPENAI_MODEL} type=${callType} prompt=${usage.promptTokens} cached=${usage.cachedTokens} (${hitPct}%) completion=${usage.completionTokens}`,
+		`[LLM Usage] model=${CONFIG.OPENAI_MODEL} type=${callType} prompt=${usage.promptTokens} cached=${usage.cachedTokens} (${hitPct}%) completion=${usage.completionTokens}${timing}`,
 	);
 	try {
 		Repository.recordTokenUsage({
@@ -279,10 +282,16 @@ class OpenAiProvider implements LlmProvider {
 		options?: LlmChatOptions,
 	): Promise<LlmChatResult> {
 		const client = getOpenAiClient();
+		const startedAt = Date.now();
 		const hasImageInput = messages.some((m) =>
 			m.media?.mimeType.toLowerCase().startsWith("image/"),
 		);
 		const initialAllowVision = currentModelSupportsVision();
+		if (hasImageInput && !initialAllowVision) {
+			logger.debug(
+				`[OpenAI] Stripping image input proactively for non-vision model '${CONFIG.OPENAI_MODEL}'.`,
+			);
+		}
 		const params = buildChatParams(messages, options, initialAllowVision);
 
 		let completion: OpenAI.Chat.Completions.ChatCompletion;
@@ -304,6 +313,9 @@ class OpenAiProvider implements LlmProvider {
 				isVisionUnsupportedError(err)
 			) {
 				markCurrentModelNoVision();
+				logger.warn(
+					`[OpenAI] Retrying chat request without image input for model '${CONFIG.OPENAI_MODEL}'.`,
+				);
 				const textOnlyParams = buildChatParams(messages, options, false);
 				completion = await runApiCall(
 					() =>
@@ -326,7 +338,7 @@ class OpenAiProvider implements LlmProvider {
 		const text = choice?.message?.content?.trim() || "";
 		const toolCalls = extractFunctionCalls({ choices: completion.choices });
 		const usage = extractUsage(completion.usage);
-		recordUsage(usage, options?.usageContext, "chat");
+		recordUsage(usage, options?.usageContext, "chat", Date.now() - startedAt);
 		return { text, toolCalls, choices: completion.choices, usage };
 	}
 
@@ -364,6 +376,7 @@ class OpenAiProvider implements LlmProvider {
 			| OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"]
 			| undefined = isArraySchema ? undefined : { type: "json_object" };
 
+		const startedAt = Date.now();
 		const completion = await runApiCall(
 			() =>
 				client.chat.completions.create(
@@ -387,7 +400,7 @@ class OpenAiProvider implements LlmProvider {
 		);
 
 		const usage = extractUsage(completion.usage);
-		recordUsage(usage, usageContext, "structured");
+		recordUsage(usage, usageContext, "structured", Date.now() - startedAt);
 		const rawText = completion.choices[0]?.message?.content?.trim() || "";
 		return parseStructuredJson<T>(rawText, Boolean(isArraySchema));
 	}

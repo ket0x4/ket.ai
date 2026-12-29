@@ -44,6 +44,9 @@ async function executeSingleToolCall(
 		fc.parseError,
 	);
 	const durationMs = Date.now() - startTime;
+	logger.info(
+		`[Agent:${traceId}] Tool '${name}' finished in ${durationMs}ms (step ${step}).`,
+	);
 
 	const llmSafeResult = sanitizeToolResultForLLM(rawResult);
 	const snippet =
@@ -135,6 +138,11 @@ export async function executeFunctionCallsInParallel(
 		}
 
 		const batch = collectReadOnlyBatch(functionCalls, i);
+		if (batch.length > 1) {
+			logger.debug(
+				`[Agent:${options.traceId || "default"}] Running ${batch.length} read-only tools in parallel: ${batch.map((b) => b.name).join(", ")}`,
+			);
+		}
 		const batchResults = await Promise.all(
 			batch.map((item) => executeSingleToolCall(item, makeContext(item))),
 		);

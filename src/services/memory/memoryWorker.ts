@@ -358,6 +358,10 @@ async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 			logger.info(
 				`[MemoryWorker] State-diff for chat ${chatIdStr}: added=${added}, updated=${updated}, deleted=${deleted}.`,
 			);
+		} else {
+			logger.info(
+				`[MemoryWorker] State-diff for chat ${chatIdStr}: NO-OP (0 durable changes).`,
+			);
 		}
 	} catch (error) {
 		logger.error(

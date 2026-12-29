@@ -45,10 +45,10 @@ function isOptCommandText(text: string): boolean {
  * Initializes and configures the bot.
  */
 async function initBot() {
-	logger.info("Fetching bot metadata...");
+	logger.info("[Bot] Fetching bot metadata...");
 	const me = await bot.api.getMe();
 	setBotUsername(me.username);
-	logger.info(`Bot initialized as @${botUsername}`);
+	logger.info(`[Bot] Initialized as @${botUsername}`);
 
 	// Global error handler so a single failing update never crashes the process.
 	bot.catch((err) => {
@@ -212,7 +212,7 @@ async function initBot() {
 	registerVoiceHandlers(bot);
 	registerDocumentHandlers(bot);
 
-	logger.info("All bot modules successfully registered.");
+	logger.info("[Bot] All bot modules successfully registered.");
 }
 
 /**
@@ -225,18 +225,12 @@ async function initBot() {
  */
 export async function startBot() {
 	await initBot();
-	logger.info("Bot long polling starting...");
+	logger.info("[Bot] Long polling starting...");
 
 	runner = run(bot);
 
 	logger.info(
-		"----------------------------------------------------------------",
-	);
-	logger.info(
-		`Bot started successfully as @${botUsername} [Ready to receive updates]`,
-	);
-	logger.info(
-		"----------------------------------------------------------------",
+		`[Bot] Started successfully as @${botUsername} (ready to receive updates).`,
 	);
 }
 
@@ -250,9 +244,9 @@ export async function stopBot(): Promise<void> {
 	}
 	try {
 		await runner.stop();
-		logger.info("Bot runner stopped.");
+		logger.info("[Bot] Runner stopped.");
 	} catch (error) {
-		logger.error("Error stopping bot runner:", error);
+		logger.error("[Bot] Error stopping runner:", error);
 	} finally {
 		runner = null;
 	}

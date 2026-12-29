@@ -1,7 +1,10 @@
 import type { MemoryCategory } from "../../db/repository";
 import { TEMPORARY_MEMORY_TTL_DAYS } from "../../services/memory/constants";
 import { processNewMemory } from "../../services/memory/store";
+import logger from "../../utils/logger";
 import type { AgentTool, ToolExecutionContext } from "../types";
+
+const log = logger.child("SaveMemoryTool");
 
 interface SaveMemoryArgs {
 	fact: string;
@@ -78,6 +81,9 @@ export const saveMemoryTool: AgentTool<SaveMemoryArgs, SaveMemoryResult> = {
 		});
 
 		if (res.status === "saved") {
+			log.info(
+				`Saved memory #${res.memoryId} in chat ${chatId} (${category}): "${formatted}"`,
+			);
 			return {
 				success: true,
 				status: "saved",
@@ -85,12 +91,16 @@ export const saveMemoryTool: AgentTool<SaveMemoryArgs, SaveMemoryResult> = {
 			};
 		}
 		if (res.status === "duplicate") {
+			log.debug(`Skipped duplicate memory in chat ${chatId}: "${formatted}"`);
 			return {
 				success: true,
 				status: "duplicate",
 				message: "That fact is already in memory.",
 			};
 		}
+		log.warn(
+			`Failed to save memory in chat ${chatId} (${res.status}): ${res.reason || "unknown"}`,
+		);
 		return {
 			success: false,
 			status: res.status,

@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: ket-ai
     restart: unless-stopped
+    stop_grace_period: 20s
     ports:
       - "3003:3003"
     environment:
@@ -24,6 +25,7 @@ services:
       dockerfile: Dockerfile
     container_name: ket-sandbox
     restart: unless-stopped
+    stop_grace_period: 10s
     ports:
       - "127.0.0.1:3276:8080"
     environment:

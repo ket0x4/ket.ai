@@ -34,6 +34,9 @@ async function handleMemoriesPrune(
 		}
 
 		const changes = Repository.pruneExpiredMemories(body.chatId);
+		logger.info(
+			`[API] Memories pruned by ${auth.role} (${auth.user?.id ?? "unknown"}): pruned=${changes}${body.chatId ? ` chat=${body.chatId}` : ""}.`,
+		);
 		return jsonResponse({ success: true, prunedCount: changes });
 	} catch (e) {
 		logger.error("[Server] Error pruning expired memories:", e);
@@ -110,6 +113,9 @@ async function handleMemoriesImport(
 			count++;
 		}
 
+		logger.info(
+			`[API] Memories imported by ${auth.role} (${auth.user.id}): imported=${count}/${body.memories.length}.`,
+		);
 		return jsonResponse({ success: true, importedCount: count });
 	} catch (e) {
 		logger.error("[Server] Error importing memories:", e);
@@ -126,6 +132,9 @@ async function handleMemoriesReindex(auth: AuthContext): Promise<Response> {
 	}
 	try {
 		const result = await reindexStaleMemoriesBatch();
+		logger.info(
+			`[API] Memory reindex triggered by owner (${auth.user?.id ?? "unknown"}): reindexed=${result.reindexed}, remaining=${result.remaining}.`,
+		);
 		return jsonResponse({ success: true, ...result });
 	} catch (e) {
 		logger.error("[Server] Error reindexing memories:", e);
@@ -148,6 +157,9 @@ async function handleMemoriesCleanup(
 	}
 	try {
 		const body = (await req.json().catch(() => ({}))) as { chatId?: string };
+		logger.info(
+			`[API] AI memory cleanup triggered by owner (${auth.user?.id ?? "unknown"})${body.chatId ? ` for chat ${body.chatId}` : ""}.`,
+		);
 		const result = await cleanupNoisyMemories(body.chatId);
 		return jsonResponse({ success: true, ...result });
 	} catch (e) {

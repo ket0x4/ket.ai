@@ -17,7 +17,12 @@ export function formatArgs(args: unknown[]): string {
 		.map((arg) => {
 			if (arg instanceof Error) return arg.stack || arg.message;
 			if (typeof arg === "object" && arg !== null) {
-				return util.inspect(arg, { depth: 4, colors: false });
+				return util.inspect(arg, {
+					depth: 3,
+					colors: false,
+					compact: true,
+					breakLength: Number.POSITIVE_INFINITY,
+				});
 			}
 			return String(arg);
 		})

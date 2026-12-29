@@ -222,8 +222,17 @@ export async function handleSettings(
 			const body = (await req.json()) as BotSettingsUpdate;
 			const errors = updateBotSettings(body);
 			if (errors.length > 0) {
+				logger.warn(
+					`[API] Rejected settings update from owner (${auth.user?.id ?? "unknown"}): ${errors.join("; ")}`,
+				);
 				return errorResponse(`Invalid settings: ${errors.join("; ")}`, 400);
 			}
+			const updatedKeys = Object.keys(body).filter(
+				(k) => (body as Record<string, unknown>)[k] !== undefined,
+			);
+			logger.info(
+				`[API] Settings updated by owner (${auth.user?.id ?? "unknown"}): [${updatedKeys.join(", ")}]`,
+			);
 			return jsonResponse({
 				success: true,
 				message: "Settings updated successfully",

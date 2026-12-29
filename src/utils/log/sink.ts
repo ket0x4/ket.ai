@@ -1,11 +1,17 @@
 import fs from "node:fs";
 
+const ERROR_REPORT_COOLDOWN_MS = 60_000;
+
 /**
  * Appends pre-formatted lines to a file and rotates to `<path>.1` when the
  * incoming batch would exceed the configured size. Rotation is best-effort.
+ * Repeated write errors (e.g. EACCES on misconfigured volumes) are throttled
+ * so they do not flood stderr on every log line.
  */
 export class RotatingFileSink {
 	private bytes: number;
+	private lastErrorReportAt = 0;
+	private suppressedErrors = 0;
 
 	constructor(
 		private readonly filePath: string,
@@ -26,22 +32,34 @@ export class RotatingFileSink {
 			try {
 				fs.appendFileSync(this.filePath, data, "utf-8");
 			} catch (error) {
-				console.error(
-					`[Logger] Failed to write log to ${this.filePath}:`,
-					error,
-				);
+				this.reportWriteError(error);
 			}
 			return;
 		}
 
 		fs.appendFile(this.filePath, data, (error) => {
 			if (error) {
-				console.error(
-					`[Logger] Failed to write log to ${this.filePath}:`,
-					error,
-				);
+				this.reportWriteError(error);
 			}
 		});
+	}
+
+	private reportWriteError(error: unknown): void {
+		const now = Date.now();
+		if (now - this.lastErrorReportAt < ERROR_REPORT_COOLDOWN_MS) {
+			this.suppressedErrors++;
+			return;
+		}
+		const suppressedNote =
+			this.suppressedErrors > 0
+				? ` (${this.suppressedErrors} similar error(s) suppressed)`
+				: "";
+		this.lastErrorReportAt = now;
+		this.suppressedErrors = 0;
+		const reason = error instanceof Error ? error.message : String(error);
+		console.error(
+			`[Logger] Failed to write log to ${this.filePath}: ${reason}${suppressedNote}`,
+		);
 	}
 
 	private rotateIfNeeded(incomingBytes: number): void {

@@ -241,6 +241,9 @@ async function fetchWithSafeRedirects(
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
 		const blockReason = await assertSafeTargetHost(current);
 		if (blockReason) {
+			logger.warn(
+				`[FetchUrlTool] Blocked request to ${current.toString()}: ${blockReason}`,
+			);
 			return { finalUrl: current.toString(), error: blockReason };
 		}
 

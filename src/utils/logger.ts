@@ -17,6 +17,13 @@ interface LoggerConfigProvider {
 	LOG_MAX_SIZE_MB: number;
 }
 
+interface ScopedLogger {
+	debug: (message: string, ...args: unknown[]) => void;
+	info: (message: string, ...args: unknown[]) => void;
+	warn: (message: string, ...args: unknown[]) => void;
+	error: (message: string | Error, ...args: unknown[]) => void;
+}
+
 class Logger {
 	private appSink: RotatingFileSink | null = null;
 	private errorSink: RotatingFileSink | null = null;
@@ -158,6 +165,25 @@ class Logger {
 		} else {
 			this.log("error", message, ...args);
 		}
+	}
+
+	/**
+	 * Returns a lightweight scoped logger that prefixes every entry with `[scope]`.
+	 */
+	public child(scope: string): ScopedLogger {
+		const prefix = `[${scope}]`;
+		return {
+			debug: (message, ...args) => this.debug(`${prefix} ${message}`, ...args),
+			info: (message, ...args) => this.info(`${prefix} ${message}`, ...args),
+			warn: (message, ...args) => this.warn(`${prefix} ${message}`, ...args),
+			error: (message, ...args) => {
+				if (message instanceof Error) {
+					this.log("error", `${prefix} ${message.message}`, message, ...args);
+				} else {
+					this.error(`${prefix} ${message}`, ...args);
+				}
+			},
+		};
 	}
 }
 

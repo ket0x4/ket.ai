@@ -263,6 +263,9 @@ async function queryMemories(
 	);
 	if (selectedIds.length > 0) {
 		Repository.recordMemoryAccess(selectedIds);
+		logger.debug(
+			`[Memory RAG] Selected ${selectedIds.length} memory(ies) (dense=${denseRanks.size}, fts=${ftsRanks.size}, ids=[${selectedIds.join(",")}]).`,
+		);
 	}
 	return retrieved;
 }

@@ -194,6 +194,24 @@ function buildSandboxFailureResult(
 	};
 }
 
+function logSandboxFailure(
+	err: unknown,
+	timeoutMs: number,
+	sessionId?: string,
+	aborted?: boolean,
+): void {
+	const label = sessionId || "ephemeral";
+	if (aborted || (err instanceof Error && err.name === "AbortError")) {
+		logger.info(`[CodeExecutionTool] Execution cancelled (session: ${label}).`);
+	} else if (isSandboxTimeoutError(err)) {
+		logger.warn(
+			`[CodeExecutionTool] Sandbox request timed out after ${timeoutMs}ms (session: ${label}).`,
+		);
+	} else {
+		logger.error("[CodeExecutionTool] Failed to connect to sandbox:", err);
+	}
+}
+
 /**
  * Executes a code snippet inside the dedicated sandboxed container.
  */
@@ -254,9 +272,7 @@ async function executeInSandbox(
 
 		return formatSandboxResult(data);
 	} catch (err: unknown) {
-		if (!signal?.aborted) {
-			logger.error("[CodeExecutionTool] Failed to connect to sandbox:", err);
-		}
+		logSandboxFailure(err, timeoutMs, sessionId, signal?.aborted);
 		return buildSandboxFailureResult(
 			err,
 			targetUrl,
