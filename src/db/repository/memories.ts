@@ -226,7 +226,7 @@ export const memoryMethods = {
 		const placeholders = ids.map(() => "?").join(",");
 		const rows = db
 			.prepare(
-				`SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at
+				`SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at
 				 FROM memories WHERE id IN (${placeholders})`,
 			)
 			.all(...ids) as MemoryRow[];

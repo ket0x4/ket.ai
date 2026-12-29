@@ -14,6 +14,9 @@ function parseSseFrame(raw: string): SandboxStreamEvent | null {
 	let data: unknown = text;
 	try {
 		data = JSON.parse(text);
+		if (typeof data === "string") {
+			text = data;
+		}
 	} catch {
 		// SSE data is allowed to be plain text.
 	}

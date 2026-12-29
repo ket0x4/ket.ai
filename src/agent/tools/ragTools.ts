@@ -44,18 +44,6 @@ function resolvePersonUserId(
 		};
 	}
 
-	const numeric = Number.parseInt(raw.replace(/^#/, ""), 10);
-	if (
-		Number.isFinite(numeric) &&
-		numeric > 0 &&
-		String(numeric) === raw.replace(/^#/, "")
-	) {
-		if (Repository.isUserOptedOut(numeric)) {
-			return { error: "That user has opted out of memory." };
-		}
-		return { userId: numeric, displayName: `User #${numeric}` };
-	}
-
 	return {
 		error: `Could not find a participant matching '${raw}' in this chat.`,
 	};

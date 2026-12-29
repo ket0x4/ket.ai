@@ -1,3 +1,4 @@
+import { acquireSessionLock } from "../lib/execution";
 import { resetPythonKernel } from "../lib/pythonKernel";
 
 export async function handleKernelReset(req: Request): Promise<Response> {
@@ -10,12 +11,17 @@ export async function handleKernelReset(req: Request): Promise<Response> {
 				{ status: 400 },
 			);
 		}
-		const reset = resetPythonKernel(sessionId);
-		return Response.json({
-			success: true,
-			sessionId,
-			reset,
-		});
+		const release = await acquireSessionLock(sessionId);
+		try {
+			const reset = resetPythonKernel(sessionId);
+			return Response.json({
+				success: true,
+				sessionId,
+				reset,
+			});
+		} finally {
+			release();
+		}
 	} catch (error) {
 		return Response.json(
 			{

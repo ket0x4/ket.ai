@@ -404,8 +404,7 @@ export async function handleExecute(req: Request): Promise<Response> {
 				const encoder = new TextEncoder();
 				const sendEvent = (event: string, data: unknown) => {
 					try {
-						const payload =
-							typeof data === "string" ? data : JSON.stringify(data);
+						const payload = JSON.stringify(data);
 						controller.enqueue(
 							encoder.encode(`event: ${event}\ndata: ${payload}\n\n`),
 						);

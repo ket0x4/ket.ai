@@ -285,7 +285,7 @@ export function createSchema(db: Database): void {
     END;
   `);
 	db.run(`
-    CREATE TRIGGER trg_memories_au AFTER UPDATE ON memories BEGIN
+    CREATE TRIGGER trg_memories_au AFTER UPDATE OF content, search_content ON memories BEGIN
       INSERT INTO memories_fts(memories_fts, rowid, content, search_content)
       VALUES('delete', old.id, old.content, old.search_content);
       INSERT INTO memories_fts(rowid, content, search_content)

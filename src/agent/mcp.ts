@@ -80,17 +80,18 @@ function createTransport(cfg: McpServerConfig) {
 	if (!cfg.command) {
 		throw new Error(`MCP server '${cfg.name}' is missing 'command'.`);
 	}
-	const mergedEnv: Record<string, string> = {};
-	for (const [k, v] of Object.entries(process.env)) {
-		if (typeof v === "string") mergedEnv[k] = v;
+	const safeEnv: Record<string, string> = {};
+	for (const key of ["PATH", "HOME", "TZ", "LANG", "LC_ALL"]) {
+		const val = process.env[key];
+		if (typeof val === "string") safeEnv[key] = val;
 	}
 	if (cfg.env) {
-		Object.assign(mergedEnv, cfg.env);
+		Object.assign(safeEnv, cfg.env);
 	}
 	return new StdioClientTransport({
 		command: cfg.command,
 		args: cfg.args ?? [],
-		env: mergedEnv,
+		env: safeEnv,
 	});
 }
 
@@ -219,7 +220,9 @@ async function connectSingleServer(cfg: McpServerConfig): Promise<void> {
 		]);
 		if (timeoutId) clearTimeout(timeoutId);
 
-		const { tools } = await client.listTools();
+		const { tools } = await client.listTools(undefined, {
+			timeout: DEFAULT_CONNECT_TIMEOUT_MS,
+		});
 		const registeredToolNames: string[] = [];
 
 		for (const tool of tools) {

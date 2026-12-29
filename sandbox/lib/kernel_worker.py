@@ -11,8 +11,16 @@ import os
 import sys
 import traceback
 
-REAL_STDOUT = sys.__stdout__
+# Isolate the NDJSON protocol pipe on a private FD and redirect OS fd 1 to fd 2
+# so subprocesses (`os.system`, `subprocess.run`) or C extensions writing to
+# stdout can never corrupt or spoof protocol frames.
+_proto_fd = os.dup(1)
+os.dup2(2, 1)
+REAL_STDOUT = os.fdopen(_proto_fd, "w", buffering=1, encoding="utf-8")
 REAL_STDIN = sys.__stdin__
+
+_MAX_STREAM_BYTES = 256 * 1024
+_CHUNK_CHARS = 8192
 
 _chart_counter = 0
 _current_charts = []
@@ -29,11 +37,29 @@ class _StreamForwarder:
     def __init__(self, stream_type: str, req_id: str) -> None:
         self._type = stream_type
         self._req_id = req_id
+        self._sent_bytes = 0
+        self._capped = False
 
     def write(self, data: str) -> int:
-        if data:
-            _send({"type": self._type, "id": self._req_id, "data": str(data)})
-        return len(data) if data else 0
+        if not data:
+            return 0
+        text = str(data)
+        n = len(text)
+        if self._capped:
+            return n
+        for start in range(0, n, _CHUNK_CHARS):
+            piece = text[start : start + _CHUNK_CHARS]
+            piece_bytes = len(piece.encode("utf-8"))
+            if self._sent_bytes + piece_bytes > _MAX_STREAM_BYTES:
+                remaining = max(0, _MAX_STREAM_BYTES - self._sent_bytes)
+                if remaining > 0:
+                    _send({"type": self._type, "id": self._req_id, "data": piece[:remaining]})
+                self._sent_bytes = _MAX_STREAM_BYTES
+                self._capped = True
+                break
+            self._sent_bytes += piece_bytes
+            _send({"type": self._type, "id": self._req_id, "data": piece})
+        return n
 
     def flush(self) -> None:
         pass

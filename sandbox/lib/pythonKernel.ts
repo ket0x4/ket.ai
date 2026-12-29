@@ -10,6 +10,7 @@ import { getSafeEnv } from "./workspace";
 
 const WORKER_SCRIPT = join(import.meta.dir, "kernel_worker.py");
 const TRUNCATED_SUFFIX = "\n\n[... output truncated due to 256KB limit ...]";
+const MAX_PROTOCOL_LINE_CHARS = 1024 * 1024; // 1 MB safety cap
 
 export interface KernelExecutionResult {
 	stdout: string;
@@ -180,6 +181,13 @@ class PythonKernelInstance {
 				if (done) break;
 				if (!value) continue;
 				buffer += decoder.decode(value, { stream: true });
+				if (buffer.length > MAX_PROTOCOL_LINE_CHARS) {
+					console.warn(
+						`[Ket Sandbox] Python kernel '${this.sessionId}' exceeded protocol line cap; terminating.`,
+					);
+					this.kill();
+					break;
+				}
 				let nlIdx = buffer.indexOf("\n");
 				while (nlIdx !== -1) {
 					const line = buffer.slice(0, nlIdx).trim();
@@ -242,12 +250,20 @@ class PythonKernelInstance {
 		this.busy = true;
 		this.lastUsedAt = Date.now();
 		try {
-			await Promise.race([
-				this.readyPromise,
-				new Promise<void>((_, reject) =>
-					setTimeout(() => reject(new Error("Python kernel startup timeout")), 10_000),
-				),
-			]);
+			let startupTimer: Timer | undefined;
+			try {
+				await Promise.race([
+					this.readyPromise,
+					new Promise<void>((_, reject) => {
+						startupTimer = setTimeout(() => {
+							this.kill();
+							reject(new Error("Python kernel startup timeout"));
+						}, 10_000);
+					}),
+				]);
+			} finally {
+				if (startupTimer) clearTimeout(startupTimer);
+			}
 			if (!this.isAlive() || !this.proc?.stdin || typeof this.proc.stdin === "number") {
 				throw new Error("Python kernel is not running.");
 			}

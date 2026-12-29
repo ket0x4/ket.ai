@@ -100,20 +100,20 @@ export const stmts = {
 		"INSERT INTO memories (chat_id, content, search_content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 	),
 	getMemories: db.prepare(
-		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE chat_id = ? ORDER BY created_at ASC",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at FROM memories WHERE chat_id = ? ORDER BY created_at ASC",
 	),
 	deleteMemoryById: db.prepare("DELETE FROM memories WHERE id = ?"),
 	deleteMemoryByIdForChat: db.prepare(
 		"DELETE FROM memories WHERE id = ? AND chat_id = ?",
 	),
 	getMemoryById: db.prepare(
-		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE id = ?",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at FROM memories WHERE id = ?",
 	),
 	getUserMemberChatIds: db.prepare(
 		"SELECT DISTINCT chat_id FROM messages WHERE user_id = ?",
 	),
 	getUserMemories: db.prepare(
-		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 5000",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at FROM memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 5000",
 	),
 	getUserStats: db.prepare(
 		`SELECT 
