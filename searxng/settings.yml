@@ -2,7 +2,14 @@ use_default_settings: true
 
 general:
   instance_name: "ket.ai SearXNG"
+  contact_url: "https://github.com/ket0x4/ket.ai"
   enable_metrics: false
+
+engines:
+  - name: ahmia
+    disabled: true
+  - name: torch
+    disabled: true
 
 server:
   # Override via SEARXNG_SECRET env var in docker-compose.yml if desired.
