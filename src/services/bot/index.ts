@@ -225,6 +225,12 @@ async function initBot() {
  */
 export async function startBot() {
 	await initBot();
+	try {
+		await bot.api.deleteWebhook({ drop_pending_updates: true });
+		logger.info("[Bot] Dropped pending updates accumulated while offline.");
+	} catch (error) {
+		logger.warn("[Bot] Failed to drop pending updates on startup:", error);
+	}
 	logger.info("[Bot] Long polling starting...");
 
 	runner = run(bot);

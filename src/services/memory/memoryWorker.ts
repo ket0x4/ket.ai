@@ -67,6 +67,19 @@ export async function checkAndRunBackgroundMemoryExtraction(
 	chatIdStr: string,
 ): Promise<void> {
 	const jobState = Repository.getChatJobState(chatIdStr);
+	// First time seeing this chat in chat_job_state: anchor cursor to the latest
+	// message instead of replaying old pre-existing history.
+	if (jobState.updated_at === 0) {
+		const latestId = Repository.getLatestMessageRowId(chatIdStr);
+		Repository.updateChatJobState(chatIdStr, {
+			last_extracted_msg_id: latestId,
+		});
+		logger.info(
+			`[MemoryWorker] Initialized extraction cursor for chat ${chatIdStr} at msg row #${latestId}.`,
+		);
+		return;
+	}
+
 	const pendingCount = Repository.countHumanMessagesAfterId(
 		chatIdStr,
 		jobState.last_extracted_msg_id,

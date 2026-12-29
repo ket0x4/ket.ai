@@ -80,7 +80,7 @@ Do not comment, interpret, or make assumptions; provide only factual content. Re
 					media: { buffer: imageBuffer, mimeType },
 				},
 			],
-			{ maxTokens: 1024 },
+			{ maxTokens: 1024, skipVisionFallback: true },
 		);
 		// If the model failed vision inside openAiProvider and fell back to text-only,
 		// do not save a hallucinated description into history.

@@ -36,6 +36,8 @@ export interface LlmChatOptions {
 	systemInstruction?: string;
 	promptCacheKey?: string;
 	usageContext?: LlmUsageContext;
+	/** Do not retry text-only when the model rejects image inputs (e.g. image captioning). */
+	skipVisionFallback?: boolean;
 }
 
 export interface LlmChatResult {

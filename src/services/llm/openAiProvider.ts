@@ -313,6 +313,9 @@ class OpenAiProvider implements LlmProvider {
 				isVisionUnsupportedError(err)
 			) {
 				markCurrentModelNoVision();
+				if (options?.skipVisionFallback) {
+					throw err;
+				}
 				logger.warn(
 					`[OpenAI] Retrying chat request without image input for model '${CONFIG.OPENAI_MODEL}'.`,
 				);
