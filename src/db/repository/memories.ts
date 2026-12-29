@@ -115,6 +115,8 @@ function rowToMemoryItem(row: MemoryRow): MemoryItem {
 		userId: row.user_id,
 		category: row.category,
 		expiresAt: row.expires_at,
+		accessCount: row.access_count ?? 0,
+		lastAccessedAt: row.last_accessed_at ?? null,
 	};
 }
 
@@ -252,6 +254,78 @@ export const memoryMethods = {
 			);
 		}
 		return rows.length;
+	},
+
+	/**
+	 * Deletes unused DYNAMIC and TEMPORARY memories that have not been accessed
+	 * since `staleBeforeTimestamp`. PROFILE memories are never auto-pruned.
+	 */
+	pruneUnusedMemories(staleBeforeTimestamp: number, chatId?: string): number {
+		const rows = (
+			chatId
+				? stmts.pruneUnusedMemories.all(chatId, staleBeforeTimestamp)
+				: stmts.pruneAllUnusedMemories.all(staleBeforeTimestamp)
+		) as Array<{ id: number }>;
+
+		if (rows.length > 0) {
+			deleteVecRows(
+				db,
+				rows.map((r) => r.id),
+			);
+			logger.info(
+				`[Memory] Pruned ${rows.length} unused DYNAMIC/TEMPORARY memories${chatId ? ` for chat ${chatId}` : ""}.`,
+			);
+		}
+		return rows.length;
+	},
+
+	/**
+	 * Increments `access_count` and sets `last_accessed_at` for retrieved memories.
+	 */
+	recordMemoryAccess(ids: number[]): void {
+		if (ids.length === 0) return;
+		const now = Math.floor(Date.now() / 1000);
+		const touchMany = db.transaction((memoryIds: number[]) => {
+			for (const id of memoryIds) {
+				stmts.touchMemoryAccess.run(now, id);
+			}
+		});
+		touchMany(ids);
+	},
+
+	/**
+	 * Fetches recent non-expired memories in `chatId` for a set of active
+	 * participant `userIds`, used as state context for Mem0-style state-diff
+	 * extraction.
+	 */
+	getExistingMemoriesForParticipants(
+		this: RepositorySelf,
+		chatId: string,
+		userIds: number[],
+		limit = 40,
+	): MemoryItem[] {
+		const eligible = userIds.filter((id) => id > 0 && !this.isUserOptedOut(id));
+		if (eligible.length === 0) return [];
+
+		const now = Math.floor(Date.now() / 1000);
+		const placeholders = eligible.map(() => "?").join(",");
+		const rows = db
+			.prepare(
+				`SELECT id, chat_id, content, NULL as embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at
+				 FROM memories
+				 WHERE chat_id = ?
+				   AND user_id IN (${placeholders})
+				   AND (expires_at IS NULL OR expires_at > ?)
+				 ORDER BY updated_at DESC
+				 LIMIT ?`,
+			)
+			.all(chatId, ...eligible, now, limit) as MemoryRow[];
+		return rows.map(rowToMemoryItem);
+	},
+
+	getMemoryChatIds(): string[] {
+		const rows = stmts.getMemoryChatIds.all() as Array<{ chat_id: string }>;
+		return rows.map((r) => r.chat_id);
 	},
 
 	/**

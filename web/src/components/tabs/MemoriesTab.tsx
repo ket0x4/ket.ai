@@ -4,6 +4,7 @@ import {
 	Inbox,
 	MoreHorizontal,
 	Plus,
+	Sparkles,
 	Trash2,
 	Upload,
 } from "lucide-react";
@@ -182,6 +183,7 @@ export const MemoriesTab: FC<MemoriesTabProps> = ({
 	const [showTools, setShowTools] = useState(false);
 
 	const { isLoading: isPruning, execute: executePrune } = useAsyncAction();
+	const { isLoading: isCleaning, execute: executeCleanup } = useAsyncAction();
 	const { execute: executeDelete } = useAsyncAction();
 	const { execute: executeExport } = useAsyncAction();
 	const { execute: executeImport } = useAsyncAction();
@@ -210,6 +212,23 @@ export const MemoriesTab: FC<MemoriesTabProps> = ({
 		await executePrune(() => api.memories.prune(), {
 			successMessage: (res) => `Pruned ${res.prunedCount} memories.`,
 			errorMessage: "Prune failed",
+			onSuccess: onRefresh,
+		});
+	};
+
+	const handleCleanup = async () => {
+		if (
+			!window.confirm(
+				"Audit all stored memories with AI and remove noisy/redundant ones?",
+			)
+		) {
+			return;
+		}
+
+		await executeCleanup(() => api.memories.cleanup(), {
+			successMessage: (res) =>
+				`Cleaned ${res.deleted} of ${res.evaluated} memories.`,
+			errorMessage: "Cleanup failed",
 			onSuccess: onRefresh,
 		});
 	};
@@ -377,6 +396,19 @@ export const MemoriesTab: FC<MemoriesTabProps> = ({
 						>
 							<Trash2 className="h-3.5 w-3.5" />
 							Prune
+						</Button>
+					)}
+
+					{role === "owner" && (
+						<Button
+							variant="ghost"
+							size="sm"
+							onClick={handleCleanup}
+							disabled={isCleaning}
+							className="gap-1 text-[11px]"
+						>
+							<Sparkles className="h-3.5 w-3.5" />
+							{isCleaning ? "Cleaning..." : "Clean Up"}
 						</Button>
 					)}
 				</div>

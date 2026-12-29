@@ -1,4 +1,5 @@
 import type { MemoryCategory } from "../../db/repository";
+import { TEMPORARY_MEMORY_TTL_DAYS } from "../../services/memory/constants";
 import { processNewMemory } from "../../services/memory/store";
 import type { AgentTool, ToolExecutionContext } from "../types";
 
@@ -67,7 +68,7 @@ export const saveMemoryTool: AgentTool<SaveMemoryArgs, SaveMemoryResult> = {
 			typeof args.ttl_days === "number" && args.ttl_days > 0
 				? args.ttl_days
 				: category === "TEMPORARY"
-					? 3
+					? TEMPORARY_MEMORY_TTL_DAYS
 					: null;
 
 		const res = await processNewMemory(chatId, formatted, {

@@ -176,7 +176,7 @@ function selectCandidates(
 	scored: ScoredCandidate[],
 	senderUserId: number | undefined,
 	topK: number,
-): RetrievedMemory[] {
+): { retrieved: RetrievedMemory[]; selectedIds: number[] } {
 	const selectedIds = new Set<number>();
 	const retrieved: RetrievedMemory[] = [];
 
@@ -205,7 +205,7 @@ function selectCandidates(
 		if (item.passedThreshold) add(item);
 	}
 
-	return retrieved;
+	return { retrieved, selectedIds: [...selectedIds] };
 }
 
 async function queryMemories(
@@ -256,7 +256,15 @@ async function queryMemories(
 		now,
 	);
 
-	return selectCandidates(scored, options.senderUserId, topK);
+	const { retrieved, selectedIds } = selectCandidates(
+		scored,
+		options.senderUserId,
+		topK,
+	);
+	if (selectedIds.length > 0) {
+		Repository.recordMemoryAccess(selectedIds);
+	}
+	return retrieved;
 }
 
 export async function getRelevantMemories(

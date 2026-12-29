@@ -1,40 +1,61 @@
-import type { MemoryCategory, MessageRow } from "../../db/repository";
+import { CONFIG } from "../../config";
+import type {
+	MemoryCategory,
+	MemoryItem,
+	MessageRow,
+} from "../../db/repository";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
+import { normalizeVector } from "../../utils/vector";
 import { jobManager } from "../jobs";
 import { openAiProvider } from "../llm/openAiProvider";
-import {
-	BACKGROUND_EXTRACTION_INTERVAL,
-	TEMPORARY_MEMORY_TTL_DAYS,
-} from "./constants";
+import { BACKGROUND_EXTRACTION_INTERVAL } from "./constants";
 import { generateEmbeddingsBatch } from "./embedding";
 import { processNewMemory } from "./store";
 
-const MEMORY_UPDATE_ITEM_SCHEMA = {
+type DurableCategory = "PROFILE" | "DYNAMIC";
+type DiffAction = "ADD" | "UPDATE" | "DELETE";
+
+interface RawStateDiffOp {
+	action?: string;
+	target_id?: number;
+	user_id?: number;
+	fact?: string;
+	category?: string;
+}
+
+const MEMORY_DIFF_OP_SCHEMA = {
 	type: "OBJECT",
 	properties: {
+		action: {
+			type: "STRING",
+			enum: ["ADD", "UPDATE", "DELETE"],
+			description:
+				"ADD a genuinely new durable fact, UPDATE an existing memory ID with refined/newer state, or DELETE an existing memory ID that is no longer true.",
+		},
+		target_id: {
+			type: "INTEGER",
+			description:
+				"Required for UPDATE and DELETE. Must be an exact numeric ID from the Existing Memories list.",
+		},
 		user_id: {
 			type: "INTEGER",
 			description:
-				"The exact integer user_id from the [User #<id> | ...] tag of the speaker.",
+				"Required for ADD. The exact integer user_id from the [User #<id> | ...] tag of the speaker.",
 		},
 		fact: {
 			type: "STRING",
 			description:
-				"The factual detail stated by the user. Do not use the word 'User'.",
+				"Required for ADD and UPDATE. Concise, standalone factual statement without the word 'User'.",
 		},
 		category: {
 			type: "STRING",
+			enum: ["PROFILE", "DYNAMIC"],
 			description:
-				"Category of fact: 'PROFILE' for permanent facts, 'DYNAMIC' for medium-term status, 'TEMPORARY' for short-lived events.",
-		},
-		ttl_days: {
-			type: "INTEGER",
-			description:
-				"Days after which temporary memory expires. Leave null or 0 for permanent facts.",
+				"PROFILE for lasting personal facts/preferences; DYNAMIC for medium-term ongoing status or projects.",
 		},
 	},
-	required: ["user_id", "fact"],
+	required: ["action"],
 };
 
 /**
@@ -59,7 +80,20 @@ export async function checkAndRunBackgroundMemoryExtraction(
 	});
 }
 
-function buildExtractionPrompt(humanMessages: MessageRow[]): string {
+function buildStateDiffPrompt(
+	humanMessages: MessageRow[],
+	existingMemories: MemoryItem[],
+): string {
+	const existingBlock =
+		existingMemories.length > 0
+			? existingMemories
+					.map((m) => {
+						const userTag = m.userId ? `User #${m.userId}` : "Chat";
+						return `[#${m.id} | ${userTag} | ${m.category}]: ${m.text}`;
+					})
+					.join("\n")
+			: "(none)";
+
 	const formattedHistory = humanMessages
 		.map((msg) => {
 			const handle = msg.username ? ` (@${msg.username})` : "";
@@ -67,41 +101,63 @@ function buildExtractionPrompt(humanMessages: MessageRow[]): string {
 		})
 		.join("\n");
 
-	return `Extract stated personal facts, preferences, locations, plans, life updates, purchases, or events from the chat log below (including [Ses Kaydı] and [Image] entries).
-Do NOT invent facts or save jokes/sarcasm. Link each fact to the speaker's exact integer user_id.
+	return `You are a memory state-diff gate. Compare the Recent Chat Log against Existing Memories and decide whether any participant's durable state has genuinely changed.
 
-Chat Log:
+Decision principles:
+- Default is NO-OP: if nothing meaningfully changes what we should know about a person weeks from now, return an empty array [].
+- Emit ADD only for genuinely new lasting facts (PROFILE) or medium-term ongoing state (DYNAMIC) that are not already covered by Existing Memories and have clear future utility.
+- Emit UPDATE (with exact target_id) when new information refines, corrects, or supersedes an existing memory instead of creating a duplicate.
+- Emit DELETE (with exact target_id) when an existing memory is explicitly contradicted or no longer true.
+- Never store ephemeral/momentary chatter, jokes/sarcasm, or facts that are not directly stated.
+
+Existing Memories:
+${existingBlock}
+
+Recent Chat Log:
 ${formattedHistory}`;
 }
 
-function getExtractionSchema(): Record<string, unknown> {
+function getStateDiffSchema(): Record<string, unknown> {
 	return {
 		type: "ARRAY",
-		items: MEMORY_UPDATE_ITEM_SCHEMA,
+		items: MEMORY_DIFF_OP_SCHEMA,
 	};
 }
 
-function resolveTtl(category: string, ttlDays?: number): number | null {
-	if (typeof ttlDays === "number" && ttlDays > 0) return ttlDays;
-	return category === "TEMPORARY" ? TEMPORARY_MEMORY_TTL_DAYS : null;
+function normalizeDurableCategory(category?: string): DurableCategory {
+	return category === "DYNAMIC" ? "DYNAMIC" : "PROFILE";
 }
 
-interface ValidExtractedMemory {
-	userId: number;
-	username?: string | null;
-	text: string;
-	category: MemoryCategory;
-	ttlDays: number | null;
+function formatSpeakerFact(firstName: string, fact: string): string {
+	const trimmed = fact.trim();
+	const prefix = `${firstName}:`;
+	if (trimmed.toLowerCase().startsWith(prefix.toLowerCase())) {
+		return trimmed;
+	}
+	return `${firstName}: ${trimmed}`;
 }
 
-function collectValidExtractedMemories(
-	extractedList: unknown[],
+interface ParsedOps {
+	adds: Array<{
+		userId: number;
+		username?: string | null;
+		text: string;
+		category: DurableCategory;
+	}>;
+	updates: Array<{
+		targetId: number;
+		text: string;
+		category: DurableCategory;
+	}>;
+	deleteIds: number[];
+}
+
+type ParticipantInfo = { firstName: string; username?: string | null };
+
+function collectParticipants(
 	humanMessages: MessageRow[],
-): ValidExtractedMemory[] {
-	const participants = new Map<
-		number,
-		{ firstName: string; username?: string | null }
-	>();
+): Map<number, ParticipantInfo> {
+	const participants = new Map<number, ParticipantInfo>();
 	for (const msg of humanMessages) {
 		if (msg.user_id > 0) {
 			participants.set(msg.user_id, {
@@ -110,99 +166,186 @@ function collectValidExtractedMemories(
 			});
 		}
 	}
-
-	const validEntries: ValidExtractedMemory[] = [];
-	for (const item of extractedList as Array<{
-		user_id?: number;
-		fact?: string;
-		category?: string;
-		ttl_days?: number;
-	}>) {
-		const userId = item.user_id;
-		const fact = item.fact?.trim();
-		const participant =
-			typeof userId === "number" ? participants.get(userId) : undefined;
-		if (typeof userId !== "number" || !participant || !fact) continue;
-		if (Repository.isUserOptedOut(userId)) continue;
-
-		const category: MemoryCategory =
-			(item.category as MemoryCategory) || "PROFILE";
-		validEntries.push({
-			userId,
-			username: participant.username,
-			text: `${participant.firstName}: ${fact}`,
-			category,
-			ttlDays: resolveTtl(category, item.ttl_days),
-		});
-	}
-	return validEntries;
+	return participants;
 }
 
-async function saveExtractedMemories(
-	chatIdStr: string,
-	extractedList: unknown[],
+function parseUpdateOp(
+	item: RawStateDiffOp,
+	existingById: Map<number, MemoryItem>,
+	participants: Map<number, ParticipantInfo>,
+): ParsedOps["updates"][number] | null {
+	const fact = item.fact?.trim();
+	const target =
+		typeof item.target_id === "number"
+			? existingById.get(item.target_id)
+			: undefined;
+	if (!target || !fact) return null;
+	if (target.userId && Repository.isUserOptedOut(target.userId)) return null;
+
+	const participant = target.userId
+		? participants.get(target.userId)
+		: undefined;
+	return {
+		targetId: target.id,
+		text: participant ? formatSpeakerFact(participant.firstName, fact) : fact,
+		category: normalizeDurableCategory(item.category ?? target.category),
+	};
+}
+
+function parseAddOp(
+	item: RawStateDiffOp,
+	participants: Map<number, ParticipantInfo>,
+): ParsedOps["adds"][number] | null {
+	const fact = item.fact?.trim();
+	const participant =
+		typeof item.user_id === "number"
+			? participants.get(item.user_id)
+			: undefined;
+	if (typeof item.user_id !== "number" || !participant || !fact) return null;
+	if (Repository.isUserOptedOut(item.user_id)) return null;
+
+	return {
+		userId: item.user_id,
+		username: participant.username,
+		text: formatSpeakerFact(participant.firstName, fact),
+		category: normalizeDurableCategory(item.category),
+	};
+}
+
+function parseStateDiffOps(
+	rawOps: unknown[],
 	humanMessages: MessageRow[],
-): Promise<number> {
-	if (!Array.isArray(extractedList) || extractedList.length === 0) return 0;
-
-	const validEntries = collectValidExtractedMemories(
-		extractedList,
-		humanMessages,
-	);
-	if (validEntries.length === 0) return 0;
-
-	const embeddings = await generateEmbeddingsBatch(
-		validEntries.map((entry) => entry.text),
+	existingMemories: MemoryItem[],
+): ParsedOps {
+	const participants = collectParticipants(humanMessages);
+	const existingById = new Map<number, MemoryItem>(
+		existingMemories.map((m) => [m.id, m]),
 	);
 
-	let savedCount = 0;
-	for (let i = 0; i < validEntries.length; i++) {
-		const entry = validEntries[i];
-		if (!entry) continue;
-		const res = await processNewMemory(chatIdStr, entry.text, {
-			userId: entry.userId,
-			username: entry.username,
-			category: entry.category,
-			ttlDays: entry.ttlDays,
-			embedding: embeddings[i],
-		});
-		if (res.status === "saved") savedCount++;
+	const adds: ParsedOps["adds"] = [];
+	const updates: ParsedOps["updates"] = [];
+	const deleteSet = new Set<number>();
+
+	for (const item of rawOps as RawStateDiffOp[]) {
+		const action = item.action as DiffAction | undefined;
+		if (
+			action === "DELETE" &&
+			typeof item.target_id === "number" &&
+			existingById.has(item.target_id)
+		) {
+			deleteSet.add(item.target_id);
+		} else if (action === "UPDATE") {
+			const parsed = parseUpdateOp(item, existingById, participants);
+			if (parsed) updates.push(parsed);
+		} else if (action === "ADD") {
+			const parsed = parseAddOp(item, participants);
+			if (parsed) adds.push(parsed);
+		}
 	}
-	return savedCount;
+
+	for (const u of updates) deleteSet.delete(u.targetId);
+	return { adds, updates, deleteIds: [...deleteSet] };
+}
+
+async function applyStateDiffOps(
+	chatIdStr: string,
+	rawOps: unknown[],
+	humanMessages: MessageRow[],
+	existingMemories: MemoryItem[],
+): Promise<{ added: number; updated: number; deleted: number }> {
+	if (!Array.isArray(rawOps) || rawOps.length === 0) {
+		return { added: 0, updated: 0, deleted: 0 };
+	}
+
+	const { adds, updates, deleteIds } = parseStateDiffOps(
+		rawOps,
+		humanMessages,
+		existingMemories,
+	);
+
+	const textsToEmbed = [
+		...updates.map((u) => u.text),
+		...adds.map((a) => a.text),
+	];
+	const embeddings =
+		textsToEmbed.length > 0 ? await generateEmbeddingsBatch(textsToEmbed) : [];
+
+	let updated = 0;
+	for (let i = 0; i < updates.length; i++) {
+		const op = updates[i];
+		const rawEmb = embeddings[i];
+		if (!op || !rawEmb || rawEmb.length === 0) continue;
+		Repository.updateMemory(op.targetId, {
+			content: op.text,
+			category: op.category as MemoryCategory,
+			embedding: normalizeVector(rawEmb),
+			embeddingModel: CONFIG.OPENAI_EMBEDDING_MODEL,
+		});
+		updated++;
+	}
+
+	let added = 0;
+	const addOffset = updates.length;
+	for (let i = 0; i < adds.length; i++) {
+		const op = adds[i];
+		if (!op) continue;
+		const res = await processNewMemory(chatIdStr, op.text, {
+			userId: op.userId,
+			username: op.username,
+			category: op.category,
+			ttlDays: null,
+			embedding: embeddings[addOffset + i],
+		});
+		if (res.status === "saved") added++;
+	}
+
+	const deleted = Repository.deleteMemoriesByIdsForChat(chatIdStr, deleteIds);
+	return { added, updated, deleted };
 }
 
 /**
- * Analyzes new human messages since `last_extracted_msg_id` to extract user
- * facts, then advances the persistent cursor.
+ * Analyzes new human messages since `last_extracted_msg_id` using a Mem0-style
+ * state-diff gate against each participant's existing memories, then advances
+ * the persistent cursor.
  */
 async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 	const jobState = Repository.getChatJobState(chatIdStr);
 	const humanMessages = Repository.getHumanMessagesAfterId(
 		chatIdStr,
 		jobState.last_extracted_msg_id,
-		30,
+		40,
 	);
 	if (humanMessages.length < 3) return;
 
 	const maxRowId = humanMessages[humanMessages.length - 1]?.id ?? 0;
-	const prompt = buildExtractionPrompt(humanMessages);
+	const participantIds = [
+		...new Set(humanMessages.map((m) => m.user_id).filter((id) => id > 0)),
+	];
+	const existingMemories = Repository.getExistingMemoriesForParticipants(
+		chatIdStr,
+		participantIds,
+		40,
+	);
+
+	const prompt = buildStateDiffPrompt(humanMessages, existingMemories);
 	logger.info(
-		`[MemoryWorker] Running background memory extraction for chat ${chatIdStr} (${humanMessages.length} new msgs)...`,
+		`[MemoryWorker] Running state-diff memory gate for chat ${chatIdStr} (${humanMessages.length} new msgs, ${existingMemories.length} existing memories)...`,
 	);
 
 	try {
-		const extractedList = await openAiProvider.generateStructured<unknown[]>(
+		const diffOps = await openAiProvider.generateStructured<unknown[]>(
 			prompt,
-			getExtractionSchema(),
-			"Extract factual user details from chat logs as JSON.",
+			getStateDiffSchema(),
+			"Evaluate whether recent chat messages change participants' durable memory state. Return ADD/UPDATE/DELETE JSON operations, or [] for NO-OP.",
 			undefined,
 			{ chatId: chatIdStr, callType: "memory" },
 		);
 
-		const savedCount = await saveExtractedMemories(
+		const { added, updated, deleted } = await applyStateDiffOps(
 			chatIdStr,
-			extractedList,
+			diffOps,
 			humanMessages,
+			existingMemories,
 		);
 
 		if (maxRowId > jobState.last_extracted_msg_id) {
@@ -211,14 +354,14 @@ async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 			});
 		}
 
-		if (savedCount > 0) {
+		if (added > 0 || updated > 0 || deleted > 0) {
 			logger.info(
-				`[MemoryWorker] Background extraction saved ${savedCount} memories for chat ${chatIdStr}.`,
+				`[MemoryWorker] State-diff for chat ${chatIdStr}: added=${added}, updated=${updated}, deleted=${deleted}.`,
 			);
 		}
 	} catch (error) {
 		logger.error(
-			`[MemoryWorker] Failed background extraction for chat ${chatIdStr}:`,
+			`[MemoryWorker] Failed state-diff extraction for chat ${chatIdStr}:`,
 			error,
 		);
 	}

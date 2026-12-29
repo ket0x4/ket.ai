@@ -52,6 +52,8 @@ export interface MemoryItem {
 	userId: number | null;
 	category: MemoryCategory;
 	expiresAt: number | null;
+	accessCount?: number;
+	lastAccessedAt?: number | null;
 }
 
 export interface MemoryRow {
@@ -66,6 +68,8 @@ export interface MemoryRow {
 	user_id: number | null;
 	category: MemoryCategory;
 	expires_at: number | null;
+	access_count?: number;
+	last_accessed_at?: number | null;
 }
 
 /**

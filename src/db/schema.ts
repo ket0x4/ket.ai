@@ -89,6 +89,8 @@ export function createSchema(db: Database): void {
       category TEXT NOT NULL DEFAULT 'PROFILE'
         CHECK (category IN ('PROFILE', 'DYNAMIC', 'TEMPORARY')),
       expires_at INTEGER,
+      access_count INTEGER NOT NULL DEFAULT 0,
+      last_accessed_at INTEGER,
       CHECK (expires_at IS NULL OR expires_at >= created_at),
       FOREIGN KEY(chat_id) REFERENCES chats(chat_id) ON DELETE CASCADE
     ) STRICT;
@@ -112,6 +114,14 @@ export function createSchema(db: Database): void {
 	}
 	if (!memCols.has("embedding_dim")) {
 		db.run("ALTER TABLE memories ADD COLUMN embedding_dim INTEGER");
+	}
+	if (!memCols.has("access_count")) {
+		db.run(
+			"ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0",
+		);
+	}
+	if (!memCols.has("last_accessed_at")) {
+		db.run("ALTER TABLE memories ADD COLUMN last_accessed_at INTEGER");
 	}
 
 	db.run(`

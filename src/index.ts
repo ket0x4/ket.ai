@@ -3,6 +3,7 @@ import { Repository } from "./db/repository";
 import { startServer, stopServer } from "./server/index";
 import { startBot, stopBot } from "./services/bot/index";
 import { jobManager } from "./services/jobs";
+import { UNUSED_MEMORY_DECAY_DAYS } from "./services/memory/constants";
 import { reindexStaleMemoriesBatch } from "./services/memory/reindex";
 import logger from "./utils/logger";
 
@@ -11,6 +12,11 @@ const MESSAGE_RETENTION_DAYS = 7;
 function registerMaintenanceJobs(): void {
 	jobManager.registerMaintenanceTask("prune-expired-memories", () => {
 		Repository.pruneExpiredMemories();
+	});
+	jobManager.registerMaintenanceTask("prune-unused-memories", () => {
+		const staleBefore =
+			Math.floor(Date.now() / 1000) - UNUSED_MEMORY_DECAY_DAYS * 86400;
+		Repository.pruneUnusedMemories(staleBefore);
 	});
 	jobManager.registerMaintenanceTask("prune-old-messages", () => {
 		const cutoff =

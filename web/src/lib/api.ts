@@ -222,6 +222,16 @@ export const api = {
 				"/api/memories/reindex",
 				{ method: "POST" },
 			),
+		cleanup: (chatId?: string) =>
+			apiFetch<{
+				success: boolean;
+				evaluated: number;
+				deleted: number;
+				chatsProcessed: number;
+			}>("/api/memories/cleanup", {
+				method: "POST",
+				body: JSON.stringify(chatId ? { chatId } : {}),
+			}),
 		export: () => apiFetch<unknown>("/api/memories/export"),
 		import: (
 			memories: Array<{

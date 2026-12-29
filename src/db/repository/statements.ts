@@ -161,6 +161,16 @@ export const stmts = {
 	pruneAllExpiredMemories: db.prepare(
 		"DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ? RETURNING id",
 	),
+	pruneUnusedMemories: db.prepare(
+		"DELETE FROM memories WHERE chat_id = ? AND category IN ('DYNAMIC', 'TEMPORARY') AND COALESCE(last_accessed_at, created_at) < ? RETURNING id",
+	),
+	pruneAllUnusedMemories: db.prepare(
+		"DELETE FROM memories WHERE category IN ('DYNAMIC', 'TEMPORARY') AND COALESCE(last_accessed_at, created_at) < ? RETURNING id",
+	),
+	touchMemoryAccess: db.prepare(
+		"UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
+	),
+	getMemoryChatIds: db.prepare("SELECT DISTINCT chat_id FROM memories"),
 	pruneOldMessages: db.prepare(
 		"DELETE FROM messages WHERE chat_id = ? AND sent_at < ?",
 	),

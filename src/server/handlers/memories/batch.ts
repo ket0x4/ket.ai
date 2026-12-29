@@ -2,6 +2,10 @@ import type { AuthContext } from "../../../../web/src/types";
 import { db } from "../../../db/index";
 import { Repository } from "../../../db/repository";
 import { processNewMemory } from "../../../services/memory";
+import {
+	cleanupNoisyMemories,
+	isMemoryCleanupRunning,
+} from "../../../services/memory/cleanup";
 import { reindexStaleMemoriesBatch } from "../../../services/memory/reindex";
 import logger from "../../../utils/logger";
 import { errorResponse, jsonResponse } from "../../http";
@@ -129,6 +133,29 @@ async function handleMemoriesReindex(auth: AuthContext): Promise<Response> {
 	}
 }
 
+async function handleMemoriesCleanup(
+	req: Request,
+	auth: AuthContext,
+): Promise<Response> {
+	if (!auth.isOwner) {
+		return errorResponse(
+			"Forbidden: Only bot owner can run AI memory cleanup",
+			403,
+		);
+	}
+	if (isMemoryCleanupRunning()) {
+		return errorResponse("Memory cleanup is already running", 409);
+	}
+	try {
+		const body = (await req.json().catch(() => ({}))) as { chatId?: string };
+		const result = await cleanupNoisyMemories(body.chatId);
+		return jsonResponse({ success: true, ...result });
+	} catch (e) {
+		logger.error("[Server] Error cleaning up memories:", e);
+		return errorResponse("Failed to clean up memories", 500);
+	}
+}
+
 export function handleBatchMemoryRoutes(
 	pathname: string,
 	req: Request,
@@ -139,6 +166,9 @@ export function handleBatchMemoryRoutes(
 	}
 	if (pathname === "/api/memories/reindex" && req.method === "POST") {
 		return handleMemoriesReindex(auth);
+	}
+	if (pathname === "/api/memories/cleanup" && req.method === "POST") {
+		return handleMemoriesCleanup(req, auth);
 	}
 	if (pathname === "/api/memories/export" && req.method === "GET") {
 		return handleMemoriesExport(auth);
