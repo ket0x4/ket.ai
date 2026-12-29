@@ -8,6 +8,7 @@ import {
 } from "../../config/index";
 import { db } from "../../db/index";
 import { Repository } from "../../db/repository";
+import { logModelRoutingSummary } from "../../services/llm/modelRouter";
 import { formatChatTitle } from "../../utils/chatTitle";
 import logger from "../../utils/logger";
 import { errorResponse, jsonResponse } from "../http";
@@ -233,6 +234,16 @@ export async function handleSettings(
 			logger.info(
 				`[API] Settings updated by owner (${auth.user?.id ?? "unknown"}): [${updatedKeys.join(", ")}]`,
 			);
+			if (
+				updatedKeys.some(
+					(k) =>
+						k === "openai_model" ||
+						k === "openai_fast_model" ||
+						k === "openai_vision_model",
+				)
+			) {
+				logModelRoutingSummary();
+			}
 			return jsonResponse({
 				success: true,
 				message: "Settings updated successfully",

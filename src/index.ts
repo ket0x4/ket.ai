@@ -1,8 +1,10 @@
+import { closeMcpClients, initMcpClients } from "./agent/mcp";
 import { db } from "./db/index";
 import { Repository } from "./db/repository";
 import { startServer, stopServer } from "./server/index";
 import { startBot, stopBot } from "./services/bot/index";
 import { jobManager } from "./services/jobs";
+import { logModelRoutingSummary } from "./services/llm/modelRouter";
 import { UNUSED_MEMORY_DECAY_DAYS } from "./services/memory/constants";
 import { reindexStaleMemoriesBatch } from "./services/memory/reindex";
 import logger from "./utils/logger";
@@ -35,9 +37,11 @@ function registerMaintenanceJobs(): void {
 
 async function main() {
 	logger.info("[Main] Starting ket.ai...");
+	logModelRoutingSummary();
 	registerMaintenanceJobs();
 	jobManager.startMaintenanceLoop();
 	startServer();
+	await initMcpClients();
 	await startBot();
 }
 
@@ -65,6 +69,11 @@ const shutdown = async () => {
 		await jobManager.shutdown(10_000);
 	} catch (error) {
 		logger.error("[Main] Error draining background jobs:", error);
+	}
+	try {
+		await closeMcpClients();
+	} catch (error) {
+		logger.error("[Main] Error closing MCP clients:", error);
 	}
 	try {
 		db.close();

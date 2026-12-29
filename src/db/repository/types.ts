@@ -56,6 +56,14 @@ export interface MemoryItem {
 	lastAccessedAt?: number | null;
 }
 
+export interface ChatParticipantRow {
+	user_id: number;
+	first_name: string | null;
+	username: string | null;
+	message_count: number;
+	last_seen_at: number;
+}
+
 export interface MemoryRow {
 	id: number;
 	chat_id: string;
@@ -96,4 +104,5 @@ export interface RepositorySelf {
 	getMemories(chatId: string): MemoryItem[];
 	sanitizeFtsQuery(query: string): string;
 	getPersonaById(id: string): PersonaRow | null;
+	getChatParticipants(chatId: string, limit?: number): ChatParticipantRow[];
 }

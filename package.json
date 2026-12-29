@@ -20,6 +20,7 @@
 	},
 	"dependencies": {
 		"@grammyjs/runner": "^2.0.3",
+		"@modelcontextprotocol/sdk": "^1.32.3",
 		"grammy": "^1.46.0",
 		"openai": "^7.34.0",
 		"sqlite-vec": "^0.1.9"

@@ -16,16 +16,25 @@ import {
 	acquireSessionLock,
 	createExecution,
 	executions,
+	type ExecutionRecord,
 } from "../lib/execution";
 import { runCommand } from "../lib/process";
+import { executeInPythonKernel } from "../lib/pythonKernel";
 import type { ExecuteRequest, ExecuteResponse } from "../lib/types";
 import {
 	getDirectorySizeBytes,
-	getWorkspaceSnapshot,
 	resolveSafePath,
 	resolveWorkspace,
 	truncateOutput,
 } from "../lib/workspace";
+
+const SUPPORTED_LANGUAGES = new Set([
+	"python",
+	"javascript",
+	"typescript",
+	"bash",
+	"sh",
+]);
 
 function resolvePackageInstallCommand(
 	normalizedLang: string,
@@ -40,89 +49,282 @@ function resolvePackageInstallCommand(
 	return [];
 }
 
-interface ExecutionResultInput {
-	executionId: string;
-	workspaceDir: string;
-	scriptFileName: string;
-	normalizedLang: string;
-	result: { exitCode: number; stdout: string; stderr: string };
-	packageInstallStderr: string;
-	startTime: number;
-	beforeSnapshot: ReturnType<typeof getWorkspaceSnapshot>;
-	targetFiles?: string[];
-	installedPackages: string[];
-	isPersistent: boolean;
+interface PipelineHooks {
+	onStatus?: (stage: string, message: string, extra?: Record<string, unknown>) => void;
+	onStdout?: (chunk: string) => void;
+	onStderr?: (chunk: string) => void;
 }
 
-function buildExecutionResult(input: ExecutionResultInput): {
-	responsePayload: ExecuteResponse;
-	status: ExecuteResponse["status"];
-} {
-	const durationMs = Date.now() - input.startTime;
+interface PipelineParams {
+	execution: ExecutionRecord;
+	workspaceDir: string;
+	isPersistent: boolean;
+	sessionId?: string;
+	normalizedLang: string;
+	code: string;
+	filename?: string;
+	targetFiles?: string[];
+	packages: string[];
+	timeout: number;
+	startTime: number;
+}
+
+function writeSessionMeta(
+	workspaceDir: string,
+	meta: Record<string, unknown>,
+): void {
+	try {
+		writeFileSync(
+			join(workspaceDir, ".session_meta.json"),
+			JSON.stringify(meta, null, 2),
+			"utf-8",
+		);
+	} catch {}
+}
+
+async function installRequestedPackages(
+	params: PipelineParams,
+	hooks: PipelineHooks,
+): Promise<{ installedPackages: string[]; installStderr: string }> {
+	const installedPackages: string[] = [];
+	let installStderr = "";
+	if (params.packages.length === 0) {
+		return { installedPackages, installStderr };
+	}
+
+	const installCmd = resolvePackageInstallCommand(
+		params.normalizedLang,
+		params.packages,
+	);
+	if (installCmd.length === 0) {
+		return { installedPackages, installStderr };
+	}
+
+	params.execution.status = "installing";
+	hooks.onStatus?.(
+		"installing",
+		`Installing packages: ${params.packages.join(", ")}...`,
+	);
+	console.log(
+		`[Sandbox:${params.workspaceDir}] Installing packages: ${params.packages.join(", ")}`,
+	);
+
+	const pkgResult = await runCommand(
+		installCmd,
+		params.workspaceDir,
+		60_000,
+		hooks.onStdout,
+		hooks.onStderr,
+		(cancel) => {
+			params.execution.cancel = cancel;
+		},
+	);
+
+	if (pkgResult.exitCode !== 0) {
+		console.warn(
+			`[Sandbox:${params.workspaceDir}] Package install warning / error:`,
+			pkgResult.stderr,
+		);
+		installStderr = `Package installation warning:\n${pkgResult.stderr}\n`;
+		hooks.onStatus?.(
+			"install_warning",
+			`Package install warning: ${pkgResult.stderr.slice(0, 200)}`,
+		);
+	} else {
+		installedPackages.push(...params.packages);
+		hooks.onStatus?.(
+			"install_success",
+			`Packages installed successfully: ${params.packages.join(", ")}`,
+		);
+	}
+
+	return { installedPackages, installStderr };
+}
+
+async function runExecutionPipeline(
+	params: PipelineParams,
+	hooks: PipelineHooks,
+): Promise<ExecuteResponse> {
+	const { execution, workspaceDir, normalizedLang, isPersistent } = params;
+	hooks.onStatus?.("queued", "Execution queued.", {
+		executionId: execution.executionId,
+	});
+
+	if (execution.cancelRequested) {
+		execution.status = "cancelled";
+		return {
+			executionId: execution.executionId,
+			status: "cancelled",
+			success: false,
+			stdout: "",
+			stderr: "Execution cancelled before it started.",
+			exitCode: 130,
+			executionTimeMs: 0,
+		};
+	}
+
+	execution.status = "running";
+	const { installedPackages, installStderr } = await installRequestedPackages(
+		params,
+		hooks,
+	);
+
+	if (execution.cancelRequested) {
+		execution.status = "cancelled";
+		return {
+			executionId: execution.executionId,
+			status: "cancelled",
+			success: false,
+			stdout: "",
+			stderr: "Execution cancelled.",
+			exitCode: 130,
+			executionTimeMs: Date.now() - params.startTime,
+		};
+	}
+
+	const execStartTime = Date.now();
+	const usePersistentKernel =
+		normalizedLang === "python" &&
+		isPersistent &&
+		Boolean(params.sessionId) &&
+		!params.filename;
+
+	let scriptFileName = "<kernel>";
+	let capturedCharts: string[] = [];
+	let result: {
+		exitCode: number;
+		stdout: string;
+		stderr: string;
+		truncated: boolean;
+	};
+
+	if (usePersistentKernel && params.sessionId) {
+		hooks.onStatus?.(
+			"executing",
+			"Executing python code in persistent kernel...",
+		);
+		console.log(
+			`[Sandbox:${workspaceDir}] Executing python code in persistent kernel (timeout: ${params.timeout}ms)...`,
+		);
+		const kernelRes = await executeInPythonKernel(
+			params.sessionId,
+			workspaceDir,
+			params.code,
+			params.timeout,
+			hooks.onStdout,
+			hooks.onStderr,
+			(cancel) => {
+				execution.cancel = cancel;
+			},
+		);
+		capturedCharts = kernelRes.capturedCharts;
+		result = kernelRes;
+	} else {
+		const resolved = resolveScriptCommand(normalizedLang, params.filename);
+		scriptFileName = resolved.scriptFileName;
+		const scriptPath = resolveSafePath(workspaceDir, scriptFileName);
+		writeFileSync(scriptPath, params.code, "utf-8");
+
+		hooks.onStatus?.(
+			"executing",
+			`Executing ${normalizedLang} script (${scriptFileName})...`,
+		);
+		console.log(
+			`[Sandbox:${workspaceDir}] Executing ${normalizedLang} script (${scriptFileName}, timeout: ${params.timeout}ms)...`,
+		);
+		result = await runCommand(
+			resolved.execCommand,
+			workspaceDir,
+			params.timeout,
+			hooks.onStdout,
+			hooks.onStderr,
+			(cancel) => {
+				execution.cancel = cancel;
+			},
+		);
+	}
+
+	hooks.onStatus?.(
+		"detecting_artifacts",
+		"Scanning workspace for generated files, charts, and media...",
+	);
+
+	const durationMs = Date.now() - params.startTime;
 	const status: ExecuteResponse["status"] =
-		input.result.exitCode === 130
+		result.exitCode === 130
 			? "cancelled"
-			: input.result.exitCode === 0
+			: result.exitCode === 0
 				? "completed"
 				: "failed";
 
-	const totalStderr = input.packageInstallStderr
-		? `${input.packageInstallStderr}\n${input.result.stderr}`
-		: input.result.stderr;
+	const totalStderr = installStderr
+		? `${installStderr}\n${result.stderr}`
+		: result.stderr;
 
 	const notes: string[] = [];
+	const ignoredFiles = ["package.json", "bun.lock", ".session_meta.json"];
+	if (!usePersistentKernel) ignoredFiles.push(scriptFileName);
+
 	const generatedArtifacts = detectGeneratedArtifacts(
-		input.workspaceDir,
-		[input.scriptFileName, "package.json", "bun.lock", ".session_meta.json"],
-		input.beforeSnapshot,
-		input.targetFiles,
+		workspaceDir,
+		ignoredFiles,
+		execStartTime,
+		params.targetFiles,
 		notes,
+		capturedCharts,
 	);
 
-	const stdoutTruncated = truncateOutput(input.result.stdout);
-	const stderrTruncated = truncateOutput(totalStderr);
-	const errorHint = generateErrorHint(totalStderr, input.result.exitCode);
+	const stdoutOut = result.truncated
+		? { text: result.stdout, truncated: true }
+		: truncateOutput(result.stdout);
+	const stderrOut = result.truncated
+		? { text: totalStderr, truncated: true }
+		: truncateOutput(totalStderr);
+	const errorHint = generateErrorHint(totalStderr, result.exitCode);
 
-	if (input.isPersistent) {
-		try {
-			const metaPath = join(input.workspaceDir, ".session_meta.json");
-			writeFileSync(
-				metaPath,
-				JSON.stringify(
-					{
-						lastLanguage: input.normalizedLang,
-						lastScriptFile: input.scriptFileName,
-						lastExitCode: input.result.exitCode,
-						lastExecutionTimeMs: durationMs,
-						lastStderrSnippet: totalStderr.slice(0, 500),
-						lastStdoutSnippet: input.result.stdout.slice(0, 500),
-						lastExecutedAt: new Date().toISOString(),
-						errorHint,
-					},
-					null,
-					2,
-				),
-				"utf-8",
-			);
-		} catch {}
+	if (isPersistent) {
+		writeSessionMeta(workspaceDir, {
+			lastLanguage: normalizedLang,
+			lastScriptFile: scriptFileName,
+			lastExitCode: result.exitCode,
+			lastExecutionTimeMs: durationMs,
+			lastStderrSnippet: totalStderr.slice(0, 500),
+			lastStdoutSnippet: result.stdout.slice(0, 500),
+			lastExecutedAt: new Date().toISOString(),
+			errorHint,
+		});
 	}
 
-	const responsePayload: ExecuteResponse = {
-		executionId: input.executionId,
+	execution.status = status;
+	return {
+		executionId: execution.executionId,
 		status,
-		success: input.result.exitCode === 0,
-		stdout: stdoutTruncated.text,
-		stderr: stderrTruncated.text,
-		exitCode: input.result.exitCode,
+		success: result.exitCode === 0,
+		stdout: stdoutOut.text,
+		stderr: stderrOut.text,
+		exitCode: result.exitCode,
 		executionTimeMs: durationMs,
-		installedPackages: input.installedPackages,
+		installedPackages,
 		artifacts: generatedArtifacts.length > 0 ? generatedArtifacts : undefined,
 		errorHint,
-		truncated: stdoutTruncated.truncated || stderrTruncated.truncated,
+		truncated: stdoutOut.truncated || stderrOut.truncated,
 		notes: notes.length > 0 ? notes : undefined,
 	};
+}
 
-	return { responsePayload, status };
+function cleanupEphemeralWorkspace(
+	workspaceDir: string,
+	isPersistent: boolean,
+): void {
+	if (isPersistent) return;
+	try {
+		rmSync(workspaceDir, { recursive: true, force: true });
+	} catch (cleanupErr) {
+		console.warn(
+			`[Sandbox:${workspaceDir}] Failed to clean up workspace:`,
+			cleanupErr,
+		);
+	}
 }
 
 export async function handleExecute(req: Request): Promise<Response> {
@@ -145,11 +347,7 @@ export async function handleExecute(req: Request): Promise<Response> {
 	}
 
 	const normalizedLang = (language || "python").toLowerCase();
-	if (
-		!["python", "javascript", "typescript", "bash", "sh"].includes(
-			normalizedLang,
-		)
-	) {
+	if (!SUPPORTED_LANGUAGES.has(normalizedLang)) {
 		return Response.json(
 			{
 				success: false,
@@ -168,40 +366,37 @@ export async function handleExecute(req: Request): Promise<Response> {
 	const execution = createExecution(sessionId, body.executionId);
 	const releaseSession = await acquireSessionLock(sessionId);
 
-	// Quota check
 	if (getDirectorySizeBytes(workspaceDir) > MAX_SESSION_DIR_BYTES) {
 		releaseSession();
 		executions.delete(execution.executionId);
+		const quotaMb = Math.round(MAX_SESSION_DIR_BYTES / (1024 * 1024));
 		return Response.json(
 			{
 				success: false,
-				error:
-					"Session workspace disk quota exceeded (50MB). Please reset the workspace.",
+				error: `Session workspace disk quota exceeded (${quotaMb}MB). Please call reset_workspace.`,
 			},
 			{ status: 413 },
 		);
 	}
-	if (execution.cancelRequested) {
-		releaseSession();
-		executions.delete(execution.executionId);
-		return Response.json({
-			executionId: execution.executionId,
-			status: "cancelled",
-			success: false,
-			stdout: "",
-			stderr: "Execution cancelled before it started.",
-			exitCode: 130,
-			executionTimeMs: 0,
-		});
-	}
+
+	const startTime = Date.now();
+	const pipelineParams: PipelineParams = {
+		execution,
+		workspaceDir,
+		isPersistent,
+		sessionId,
+		normalizedLang,
+		code,
+		filename,
+		targetFiles,
+		packages,
+		timeout,
+		startTime,
+	};
 
 	const isStreaming =
 		Boolean(body.stream) ||
 		req.headers.get("accept")?.includes("text/event-stream") === true;
-
-	const startTime = Date.now();
-	let packageInstallStderr = "";
-	const installedPackages: string[] = [];
 
 	if (isStreaming) {
 		const stream = new ReadableStream({
@@ -218,148 +413,34 @@ export async function handleExecute(req: Request): Promise<Response> {
 				};
 
 				try {
-					sendEvent("status", {
-						stage: "queued",
-						executionId: execution.executionId,
-						message: "Execution queued.",
+					const responsePayload = await runExecutionPipeline(pipelineParams, {
+						onStatus: (stage, message, extra) =>
+							sendEvent("status", { stage, message, ...extra }),
+						onStdout: (chunk) => sendEvent("stdout", chunk),
+						onStderr: (chunk) => sendEvent("stderr", chunk),
 					});
-					if (execution.cancelRequested) {
-						sendEvent("result", {
-							executionId: execution.executionId,
-							status: "cancelled",
-							success: false,
-							stdout: "",
-							stderr: "Execution cancelled before it started.",
-							exitCode: 130,
-							executionTimeMs: 0,
-						});
-						return;
-					}
-					execution.status = "running";
-					// Step 1: Install packages if requested
-					if (packages.length > 0) {
-						execution.status = "installing";
-						sendEvent("status", {
-							stage: "installing",
-							message: `Installing packages: ${packages.join(", ")}...`,
-						});
-						const installCmd = resolvePackageInstallCommand(
-							normalizedLang,
-							packages,
-						);
-
-						if (installCmd.length > 0) {
-							const pkgResult = await runCommand(
-								installCmd,
-								workspaceDir,
-								60_000,
-								(chunk) => sendEvent("stdout", chunk),
-								(chunk) => sendEvent("stderr", chunk),
-								(cancel) => {
-									execution.cancel = cancel;
-								},
-							);
-							if (pkgResult.exitCode !== 0) {
-								console.warn(
-									`[Sandbox:${workspaceDir}] Package install warning / error:`,
-									pkgResult.stderr,
-								);
-								packageInstallStderr = `Package installation warning:\n${pkgResult.stderr}\n`;
-								sendEvent("status", {
-									stage: "install_warning",
-									message: `Package install warning: ${pkgResult.stderr.slice(0, 200)}`,
-								});
-							} else {
-								installedPackages.push(...packages);
-								sendEvent("status", {
-									stage: "install_success",
-									message: `Packages installed successfully: ${packages.join(", ")}`,
-								});
-							}
-						}
-						if (execution.cancelRequested) {
-							throw new Error("Execution cancelled.");
-						}
-					}
-
-					// Step 2: Take snapshot of existing files in workspace before execution
-					const beforeSnapshot = getWorkspaceSnapshot(workspaceDir);
-
-					// Step 3: Write script file
-					const { scriptFileName, execCommand } = resolveScriptCommand(
-						normalizedLang,
-						filename,
-					);
-					const scriptPath = resolveSafePath(workspaceDir, scriptFileName);
-					writeFileSync(scriptPath, code, "utf-8");
-
-					// Step 4: Execute script with live stream
-					sendEvent("status", {
-						stage: "executing",
-						message: `Executing ${normalizedLang} script (${scriptFileName})...`,
-					});
-
-					const result = await runCommand(
-						execCommand,
-						workspaceDir,
-						timeout,
-						(chunk) => sendEvent("stdout", chunk),
-						(chunk) => sendEvent("stderr", chunk),
-						(cancel) => {
-							execution.cancel = cancel;
-						},
-					);
-					sendEvent("status", {
-						stage: "detecting_artifacts",
-						message:
-							"Scanning workspace for generated files, charts, and media...",
-					});
-
-					const { responsePayload, status } = buildExecutionResult({
-						executionId: execution.executionId,
-						workspaceDir,
-						scriptFileName,
-						normalizedLang,
-						result,
-						packageInstallStderr,
-						startTime,
-						beforeSnapshot,
-						targetFiles,
-						installedPackages,
-						isPersistent,
-					});
-
 					sendEvent("result", responsePayload);
-					execution.status = status;
 				} catch (error) {
-					const durationMs = Date.now() - startTime;
 					const errMessage =
 						error instanceof Error ? error.message : String(error);
-					console.error(`[Sandbox:${workspaceDir}] Streaming execution exception:`, error);
+					console.error(
+						`[Sandbox:${workspaceDir}] Streaming execution exception:`,
+						error,
+					);
 					const wasCancelled = execution.cancelRequested;
 					execution.status = wasCancelled ? "cancelled" : "failed";
 					sendEvent("result", {
 						executionId: execution.executionId,
-						status: wasCancelled ? "cancelled" : "failed",
+						status: execution.status,
 						success: false,
 						stdout: "",
 						stderr: errMessage,
 						exitCode: wasCancelled ? 130 : 1,
-						executionTimeMs: durationMs,
+						executionTimeMs: Date.now() - startTime,
 						error: errMessage,
 					});
 				} finally {
-					// Clean up isolated temporary workspace
-					if (!isPersistent) {
-						try {
-							rmSync(workspaceDir, { recursive: true, force: true });
-						} catch (cleanupErr) {
-							console.warn(
-								`[Sandbox:${workspaceDir}] Failed to clean up workspace:`,
-								cleanupErr,
-							);
-						}
-					}
+					cleanupEphemeralWorkspace(workspaceDir, isPersistent);
 					releaseSession();
 					executions.delete(execution.executionId);
 					controller.close();
@@ -372,101 +453,14 @@ export async function handleExecute(req: Request): Promise<Response> {
 				"Content-Type": "text/event-stream; charset=utf-8",
 				"Cache-Control": "no-cache, no-transform",
 				Connection: "keep-alive",
-				"Access-Control-Allow-Origin": "*",
 			},
 		});
 	}
 
 	try {
-		execution.status = "running";
-		// Step 1: Install packages if requested
-		if (packages.length > 0) {
-			console.log(
-				`[Sandbox:${workspaceDir}] Installing packages: ${packages.join(", ")}`,
-			);
-			const installCmd = resolvePackageInstallCommand(
-				normalizedLang,
-				packages,
-			);
-
-			if (installCmd.length > 0) {
-				execution.status = "installing";
-				const pkgResult = await runCommand(
-					installCmd,
-					workspaceDir,
-					60_000,
-					undefined,
-					undefined,
-					(cancel) => {
-						execution.cancel = cancel;
-					},
-				);
-				if (pkgResult.exitCode !== 0) {
-					console.warn(
-						`[Sandbox:${workspaceDir}] Package install warning / error:`,
-						pkgResult.stderr,
-					);
-					packageInstallStderr = `Package installation warning:\n${pkgResult.stderr}\n`;
-				} else {
-					installedPackages.push(...packages);
-				}
-			}
-		}
-		if (execution.cancelRequested) {
-			return Response.json({
-				executionId: execution.executionId,
-				status: "cancelled",
-				success: false,
-				stdout: "",
-				stderr: "Execution cancelled.",
-				exitCode: 130,
-				executionTimeMs: Date.now() - startTime,
-			});
-		}
-
-		// Step 2: Take snapshot of existing files in workspace before execution
-		const beforeSnapshot = getWorkspaceSnapshot(workspaceDir);
-
-		// Step 3: Write script file
-		const { scriptFileName, execCommand } = resolveScriptCommand(
-			normalizedLang,
-			filename,
-		);
-		const scriptPath = resolveSafePath(workspaceDir, scriptFileName);
-		writeFileSync(scriptPath, code, "utf-8");
-
-		// Step 4: Execute script
-		console.log(
-			`[Sandbox:${workspaceDir}] Executing ${normalizedLang} script (${scriptFileName}, timeout: ${timeout}ms)...`,
-		);
-		const result = await runCommand(
-			execCommand,
-			workspaceDir,
-			timeout,
-			undefined,
-			undefined,
-			(cancel) => {
-				execution.cancel = cancel;
-			},
-		);
-		const { responsePayload, status } = buildExecutionResult({
-			executionId: execution.executionId,
-			workspaceDir,
-			scriptFileName,
-			normalizedLang,
-			result,
-			packageInstallStderr,
-			startTime,
-			beforeSnapshot,
-			targetFiles,
-			installedPackages,
-			isPersistent,
-		});
-
-		execution.status = status;
+		const responsePayload = await runExecutionPipeline(pipelineParams, {});
 		return Response.json(responsePayload);
 	} catch (error) {
-		const durationMs = Date.now() - startTime;
 		const errMessage = error instanceof Error ? error.message : String(error);
 		console.error(`[Sandbox:${workspaceDir}] Execution exception:`, error);
 		return Response.json(
@@ -475,7 +469,7 @@ export async function handleExecute(req: Request): Promise<Response> {
 				stdout: "",
 				stderr: errMessage,
 				exitCode: 1,
-				executionTimeMs: durationMs,
+				executionTimeMs: Date.now() - startTime,
 				error: errMessage,
 			},
 			{ status: 500 },
@@ -483,16 +477,6 @@ export async function handleExecute(req: Request): Promise<Response> {
 	} finally {
 		releaseSession();
 		executions.delete(execution.executionId);
-		// Clean up isolated temporary workspace (keep persistent session directories)
-		if (!isPersistent) {
-			try {
-				rmSync(workspaceDir, { recursive: true, force: true });
-			} catch (cleanupErr) {
-				console.warn(
-					`[Sandbox:${workspaceDir}] Failed to clean up workspace:`,
-					cleanupErr,
-				);
-			}
-		}
+		cleanupEphemeralWorkspace(workspaceDir, isPersistent);
 	}
 }

@@ -53,10 +53,11 @@ export const stmts = {
 	),
 
 	insertMessage: db.prepare(
-		`INSERT INTO messages (chat_id, message_id, user_id, reply_to_message_id, text, photo_file_id, document_file_id, document_file_name, document_mime_type, is_bot_reply, sent_at) 
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO messages (chat_id, message_id, user_id, reply_to_message_id, text, search_text, photo_file_id, document_file_id, document_file_name, document_mime_type, is_bot_reply, sent_at) 
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(chat_id, message_id) DO UPDATE SET
        text = excluded.text,
+       search_text = excluded.search_text,
        photo_file_id = excluded.photo_file_id,
        document_file_id = excluded.document_file_id,
        document_file_name = excluded.document_file_name,
@@ -196,7 +197,7 @@ export const stmts = {
 		"UPDATE memories SET content = ?, search_content = ?, category = ?, updated_at = ? WHERE id = ?",
 	),
 	updateMessageText: db.prepare(
-		"UPDATE messages SET text = ? WHERE chat_id = ? AND message_id = ?",
+		"UPDATE messages SET text = ?, search_text = ? WHERE chat_id = ? AND message_id = ?",
 	),
 	updateChatIdForChats: db.prepare(
 		"UPDATE chats SET chat_id = ? WHERE chat_id = ?",

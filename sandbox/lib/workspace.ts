@@ -4,14 +4,23 @@ import {
 	mkdirSync,
 	readdirSync,
 	realpathSync,
+	rmSync,
 	statSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
 	MAX_OUTPUT_BYTES,
-	SANDBOX_BASE_DIR,
 	SAFE_SESSION_ID_REGEX,
+	SANDBOX_BASE_DIR,
+	SESSION_IDLE_TTL_MS,
 } from "./config";
+
+const SKIPPED_QUOTA_DIRS = new Set([
+	"node_modules",
+	".git",
+	".venv",
+	"__pycache__",
+]);
 
 // Ensure base sandbox directory exists
 if (!existsSync(SANDBOX_BASE_DIR)) {
@@ -39,7 +48,10 @@ export function resolveWorkspace(sessionId?: string): {
 	return { workspaceDir: dir, isPersistent: false };
 }
 
-export function resolveSafePath(workspaceDir: string, relativePath: string): string {
+export function resolveSafePath(
+	workspaceDir: string,
+	relativePath: string,
+): string {
 	const clean = relativePath.trim();
 	if (
 		!clean ||
@@ -80,47 +92,98 @@ export function resolveSafePath(workspaceDir: string, relativePath: string): str
 	return targetPath;
 }
 
+/**
+ * Symlink-safe recursive directory size calculation (uses `lstatSync` so
+ * symlink loops can never hang or inflate quota).
+ */
 export function getDirectorySizeBytes(dirPath: string): number {
 	let total = 0;
 	try {
 		const entries = readdirSync(dirPath);
 		for (const entry of entries) {
 			const fullPath = join(dirPath, entry);
-			const stats = statSync(fullPath);
-			if (stats.isFile()) {
-				total += stats.size;
-			} else if (stats.isDirectory() && entry !== "node_modules") {
-				total += getDirectorySizeBytes(fullPath);
-			}
+			try {
+				const stats = lstatSync(fullPath);
+				if (stats.isSymbolicLink()) continue;
+				if (stats.isFile()) {
+					total += stats.size;
+				} else if (stats.isDirectory() && !SKIPPED_QUOTA_DIRS.has(entry)) {
+					total += getDirectorySizeBytes(fullPath);
+				}
+			} catch {}
 		}
 	} catch {}
 	return total;
 }
 
-/**
- * Captures snapshot of existing files in the workspace directory before execution.
- */
-export function getWorkspaceSnapshot(
-	workspaceDir: string,
-): Map<string, { size: number; mtimeMs: number }> {
-	const map = new Map<string, { size: number; mtimeMs: number }>();
+function getSessionLastActivityMs(sessionPath: string): number {
+	let latest = 0;
 	try {
-		if (!existsSync(workspaceDir)) return map;
-		const entries = readdirSync(workspaceDir);
-		for (const file of entries) {
+		latest = statSync(sessionPath).mtimeMs;
+	} catch {}
+	const metaPath = join(sessionPath, ".session_meta.json");
+	try {
+		if (existsSync(metaPath)) {
+			const metaMtime = statSync(metaPath).mtimeMs;
+			if (metaMtime > latest) latest = metaMtime;
+		}
+	} catch {}
+	return latest;
+}
+
+/**
+ * Removes persistent `session_*` workspaces that have been idle longer than
+ * `idleTtlMs` (default 7 days), as well as any orphaned `exec_*` temp dirs.
+ */
+export function pruneIdleSessions(idleTtlMs = SESSION_IDLE_TTL_MS): number {
+	if (!existsSync(SANDBOX_BASE_DIR)) return 0;
+	const now = Date.now();
+	const orphanExecTtlMs = 60 * 60 * 1000; // 1 hour
+	let removed = 0;
+
+	try {
+		const entries = readdirSync(SANDBOX_BASE_DIR);
+		for (const name of entries) {
+			if (!name.startsWith("session_") && !name.startsWith("exec_")) continue;
+			const fullPath = join(SANDBOX_BASE_DIR, name);
 			try {
-				const filePath = join(workspaceDir, file);
-				const stats = statSync(filePath);
-				if (stats.isFile()) {
-					map.set(file, { size: stats.size, mtimeMs: stats.mtimeMs });
+				const stats = lstatSync(fullPath);
+				if (!stats.isDirectory() || stats.isSymbolicLink()) continue;
+				const lastActivity = getSessionLastActivityMs(fullPath);
+				const ttl = name.startsWith("session_") ? idleTtlMs : orphanExecTtlMs;
+				if (lastActivity > 0 && now - lastActivity > ttl) {
+					rmSync(fullPath, { recursive: true, force: true });
+					removed++;
 				}
 			} catch {}
 		}
-	} catch {}
-	return map;
+	} catch (err) {
+		console.warn("[Ket Sandbox] Error pruning idle sessions:", err);
+	}
+
+	if (removed > 0) {
+		console.log(
+			`[Ket Sandbox] Pruned ${removed} idle workspace director(ies).`,
+		);
+	}
+	return removed;
 }
 
-export function truncateOutput(output: string): { text: string; truncated: boolean } {
+export function countActiveSessions(): number {
+	if (!existsSync(SANDBOX_BASE_DIR)) return 0;
+	try {
+		return readdirSync(SANDBOX_BASE_DIR).filter((name) =>
+			name.startsWith("session_"),
+		).length;
+	} catch {
+		return 0;
+	}
+}
+
+export function truncateOutput(output: string): {
+	text: string;
+	truncated: boolean;
+} {
 	if (Buffer.byteLength(output, "utf-8") > MAX_OUTPUT_BYTES) {
 		const truncated = output.slice(0, MAX_OUTPUT_BYTES);
 		return {

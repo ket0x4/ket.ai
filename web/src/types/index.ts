@@ -113,6 +113,8 @@ export interface Chat {
 
 export interface BotSettings {
 	openai_model?: string;
+	openai_fast_model?: string;
+	openai_vision_model?: string;
 	openai_base_url?: string;
 	openai_api_key?: string;
 	openai_embedding_model?: string;
@@ -128,6 +130,8 @@ export interface BotSettings {
 	log_level?: string;
 	enable_code_execution?: boolean;
 	enable_fetch_url?: boolean;
+	enable_web_search?: boolean;
+	searxng_url?: string;
 	sandbox_url?: string;
 	sandbox_timeout_ms?: number;
 }

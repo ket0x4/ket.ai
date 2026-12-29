@@ -3,6 +3,7 @@ import type { RawFunctionCall } from "../../agent/functionCalls";
 import type { FunctionDeclaration } from "../../agent/types";
 import type { MessageRow, TokenCallType } from "../../db/repository";
 import type { PreparedDocumentContext } from "../perception/documentPerception";
+import type { ModelTier } from "./modelRouter";
 
 export interface LlmUsage {
 	promptTokens: number;
@@ -36,6 +37,8 @@ export interface LlmChatOptions {
 	systemInstruction?: string;
 	promptCacheKey?: string;
 	usageContext?: LlmUsageContext;
+	/** Logical routing tier (defaults to "primary"). */
+	tier?: ModelTier;
 	/** Do not retry text-only when the model rejects image inputs (e.g. image captioning). */
 	skipVisionFallback?: boolean;
 }
@@ -61,6 +64,7 @@ export interface LlmProvider {
 		systemInstruction?: string,
 		signal?: AbortSignal,
 		usageContext?: LlmUsageContext,
+		tier?: ModelTier,
 	): Promise<T>;
 }
 

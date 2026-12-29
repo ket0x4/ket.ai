@@ -7,6 +7,8 @@ import {
 
 export interface BotSettingsUpdate {
 	openai_model?: string;
+	openai_fast_model?: string;
+	openai_vision_model?: string;
 	openai_base_url?: string;
 	openai_api_key?: string;
 	openai_embedding_model?: string;
@@ -17,6 +19,8 @@ export interface BotSettingsUpdate {
 	chat_history_limit?: number;
 	enable_code_execution?: boolean;
 	enable_fetch_url?: boolean;
+	enable_web_search?: boolean;
+	searxng_url?: string;
 	sandbox_url?: string;
 	sandbox_timeout_ms?: number;
 	max_agent_steps?: number;
@@ -28,6 +32,8 @@ export interface BotSettingsUpdate {
 
 export interface BotSettingsSnapshot {
 	openai_model: string;
+	openai_fast_model: string;
+	openai_vision_model: string;
 	openai_base_url: string;
 	openai_embedding_model: string;
 	openai_embedding_base_url: string;
@@ -36,6 +42,8 @@ export interface BotSettingsSnapshot {
 	chat_history_limit: number;
 	enable_code_execution: boolean;
 	enable_fetch_url: boolean;
+	enable_web_search: boolean;
+	searxng_url: string;
 	sandbox_url: string;
 	sandbox_timeout_ms: number;
 	max_agent_steps: number;

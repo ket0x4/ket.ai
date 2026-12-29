@@ -5,6 +5,17 @@ import logger from "../../utils/logger";
 import { jobManager } from "../jobs";
 import { openAiProvider } from "./openAiProvider";
 
+const TOPIC_SUMMARY_SCHEMA: Record<string, unknown> = {
+	type: "OBJECT",
+	properties: {
+		summary: {
+			type: "STRING",
+			description: "1-2 sentence summary of the current chat topic.",
+		},
+	},
+	required: ["summary"],
+};
+
 export async function summarizeTopic(
 	history: MessageRow[],
 	chatId?: string,
@@ -21,22 +32,11 @@ export async function summarizeTopic(
 			})
 			.join("\n");
 
-		const schema = {
-			type: "OBJECT",
-			properties: {
-				summary: {
-					type: "STRING",
-					description: "1-2 sentence summary of the current chat topic.",
-				},
-			},
-			required: ["summary"],
-		};
-
 		const parsed = await openAiProvider.generateStructured<{
 			summary?: string;
 		}>(
 			`Summarize the main topic of this chat in 1-2 short sentences:\n\n${lines}`,
-			schema,
+			TOPIC_SUMMARY_SCHEMA,
 			"Summarize group chat topics concisely.",
 			undefined,
 			{ chatId, callType: "summary" },

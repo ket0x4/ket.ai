@@ -10,12 +10,12 @@ const MAX_CLUSTER_SIZE = 10;
 const MAX_CLUSTERS_PER_RUN = 8;
 
 interface ConsolidationDecision {
-	deleteIds?: number[];
+	deleteIds?: number[] | null;
 	updates?: Array<{
-		keepId?: number;
-		content?: string;
-		mergeIds?: number[];
-	}>;
+		keepId?: number | null;
+		content?: string | null;
+		mergeIds?: number[] | null;
+	}> | null;
 }
 
 const CONSOLIDATION_SCHEMA: Record<string, unknown> = {
@@ -99,6 +99,20 @@ function buildSimilarityClusters(
 	return clusters;
 }
 
+function collectMergeIds(
+	mergeIds: unknown,
+	allowedIds: Set<number>,
+	keepId: number,
+	toDelete: Set<number>,
+): void {
+	if (!Array.isArray(mergeIds)) return;
+	for (const mid of mergeIds) {
+		if (typeof mid === "number" && allowedIds.has(mid) && mid !== keepId) {
+			toDelete.add(mid);
+		}
+	}
+}
+
 function collectAllowedDecisionOps(
 	allowedIds: Set<number>,
 	decision: ConsolidationDecision,
@@ -106,24 +120,25 @@ function collectAllowedDecisionOps(
 	validUpdates: Array<{ keepId: number; content: string }>;
 	deleteIds: number[];
 } {
+	const rawDeleteIds = Array.isArray(decision.deleteIds)
+		? decision.deleteIds
+		: [];
 	const toDelete = new Set<number>(
-		(decision.deleteIds ?? []).filter(
+		rawDeleteIds.filter(
 			(id): id is number => typeof id === "number" && allowedIds.has(id),
 		),
 	);
 	const validUpdates: Array<{ keepId: number; content: string }> = [];
 
-	for (const u of decision.updates ?? []) {
+	const rawUpdates = Array.isArray(decision.updates) ? decision.updates : [];
+	for (const u of rawUpdates) {
+		if (!u || typeof u !== "object") continue;
 		const content = u.content?.trim();
 		if (typeof u.keepId !== "number" || !allowedIds.has(u.keepId) || !content) {
 			continue;
 		}
 		validUpdates.push({ keepId: u.keepId, content });
-		for (const mid of u.mergeIds ?? []) {
-			if (typeof mid === "number" && allowedIds.has(mid) && mid !== u.keepId) {
-				toDelete.add(mid);
-			}
-		}
+		collectMergeIds(u.mergeIds, allowedIds, u.keepId, toDelete);
 	}
 
 	for (const u of validUpdates) toDelete.delete(u.keepId);

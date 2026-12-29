@@ -3,6 +3,12 @@ import { bashExecutionTool, codeExecutionTool } from "./tools/codeExecution";
 import { fetchUrlTool } from "./tools/fetchUrl";
 import { saveMemoryTool } from "./tools/memoryTool";
 import {
+	getPersonProfileTool,
+	searchChatHistoryTool,
+	searchMemoryTool,
+} from "./tools/ragTools";
+import { webSearchTool } from "./tools/webSearch";
+import {
 	editWorkspaceFileTool,
 	listWorkspaceFilesTool,
 	readWorkspaceFileTool,
@@ -23,7 +29,11 @@ class ToolRegistry {
 
 	constructor(preloadDefaults = false) {
 		if (preloadDefaults) {
+			this.tools.set("web_search", webSearchTool);
 			this.tools.set("fetch_url", fetchUrlTool);
+			this.tools.set("search_memory", searchMemoryTool);
+			this.tools.set("get_person_profile", getPersonProfileTool);
+			this.tools.set("search_chat_history", searchChatHistoryTool);
 			this.tools.set("save_memory", saveMemoryTool);
 			this.tools.set("execute_code", codeExecutionTool);
 			this.tools.set("execute_bash", bashExecutionTool);

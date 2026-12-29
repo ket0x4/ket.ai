@@ -571,4 +571,31 @@ export const memoryMethods = {
 		const rows = stmts.getUserMemories.all(userId) as MemoryRow[];
 		return rows.map(rowToMemoryItem);
 	},
+
+	/**
+	 * Retrieves all non-expired memories for a specific person relevant to
+	 * `chatId`: all their memories in `chatId` PLUS their cross-chat `PROFILE`
+	 * memories (respecting opt-out & cross-chat isolation).
+	 */
+	getPersonMemoriesForChat(
+		this: RepositorySelf,
+		chatId: string,
+		userId: number,
+		limit = 25,
+	): MemoryItem[] {
+		if (userId <= 0 || this.isUserOptedOut(userId)) return [];
+		const now = Math.floor(Date.now() / 1000);
+		const rows = db
+			.prepare(
+				`SELECT id, chat_id, content, NULL as embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at
+				 FROM memories
+				 WHERE user_id = ?
+				   AND (chat_id = ? OR category = 'PROFILE')
+				   AND (expires_at IS NULL OR expires_at > ?)
+				 ORDER BY CASE category WHEN 'PROFILE' THEN 1 WHEN 'DYNAMIC' THEN 2 ELSE 3 END ASC, updated_at DESC
+				 LIMIT ?`,
+			)
+			.all(userId, chatId, now, limit) as MemoryRow[];
+		return rows.map(rowToMemoryItem);
+	},
 };

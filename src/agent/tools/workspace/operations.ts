@@ -6,6 +6,7 @@ import {
 	statSync,
 } from "node:fs";
 import { extname } from "node:path";
+import { sandboxClient } from "../../../sandbox/client";
 import { isBinaryBuffer } from "../../../services/perception/documentPerception";
 import logger from "../../../utils/logger";
 import type { GeneratedMediaArtifact, ToolExecutionContext } from "../../types";
@@ -332,14 +333,16 @@ export async function resetWorkspace(
 	if (aborted) return { success: false, error: aborted };
 
 	try {
-		const workspaceDir = resolveSessionWorkspaceDir(
-			resolveSessionId(context, args.sessionId),
-			false,
-		);
+		const sessionId = resolveSessionId(context, args.sessionId);
+		const workspaceDir = resolveSessionWorkspaceDir(sessionId, false);
+		await sandboxClient.resetKernel(sessionId);
 		if (existsSync(workspaceDir)) {
 			rmSync(workspaceDir, { recursive: true, force: true });
 		}
-		return { success: true, message: "Workspace reset successfully." };
+		return {
+			success: true,
+			message: "Workspace and Python kernel reset successfully.",
+		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
 		logger.error("[WorkspaceTools] Error resetting workspace:", err);

@@ -2,12 +2,13 @@ import { toFile } from "openai";
 import { CONFIG } from "../../config/index";
 import logger from "../../utils/logger";
 import {
-	currentModelSupportsVision,
 	isVisionUnsupportedError,
-	markCurrentModelNoVision,
+	markModelNoVision,
+	visionTierSupportsImages,
 } from "../llm/capabilities";
 import { getOpenAiClient } from "../llm/client";
 import { rateLimiters, runApiCall } from "../llm/middleware";
+import { resolveModelForTier } from "../llm/modelRouter";
 import { openAiProvider } from "../llm/openAiProvider";
 
 /** Resolves a likely file extension from an audio MIME type for the upload. */
@@ -63,7 +64,7 @@ export async function describeImage(
 	mimeType: string = "image/jpeg",
 	userCaption?: string,
 ): Promise<string> {
-	if (!currentModelSupportsVision()) {
+	if (!visionTierSupportsImages()) {
 		return "";
 	}
 	try {
@@ -80,17 +81,15 @@ Do not comment, interpret, or make assumptions; provide only factual content. Re
 					media: { buffer: imageBuffer, mimeType },
 				},
 			],
-			{ maxTokens: 1024, skipVisionFallback: true },
+			{ maxTokens: 1024, tier: "vision", skipVisionFallback: true },
 		);
-		// If the model failed vision inside openAiProvider and fell back to text-only,
-		// do not save a hallucinated description into history.
-		if (!currentModelSupportsVision()) {
+		if (!visionTierSupportsImages()) {
 			return "";
 		}
 		return res.text;
 	} catch (error) {
 		if (isVisionUnsupportedError(error)) {
-			markCurrentModelNoVision();
+			markModelNoVision(resolveModelForTier("vision").model);
 			return "";
 		}
 		logger.error("[MediaPerception] Error during image description:", error);

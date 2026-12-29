@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { CONFIG } from "../../config";
 import logger from "../../utils/logger";
+import { fenceUntrustedContent } from "../../utils/untrustedContent";
 import type { AgentTool, ToolExecutionContext } from "../types";
 
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -47,6 +48,7 @@ const ENTITY_MAP: Record<string, string> = {
 const BLOCKED_HOSTNAMES = new Set([
 	"localhost",
 	"ket-sandbox",
+	"ket-searxng",
 	"ket-ai",
 	"metadata.google.internal",
 ]);
@@ -177,6 +179,7 @@ async function readFetchBody(
 		contentType.includes("html") || /^\s*<(!doctype|html)/i.test(raw);
 	const text = isHtml ? htmlToText(raw) : raw.trim();
 	const truncated = text.length > maxChars;
+	const sliced = truncated ? text.slice(0, maxChars) : text;
 
 	return {
 		success: response.ok,
@@ -184,7 +187,7 @@ async function readFetchBody(
 		final_url: finalUrl !== rawUrl ? finalUrl : undefined,
 		status: response.status,
 		content_type: contentType || undefined,
-		text: truncated ? text.slice(0, maxChars) : text,
+		text: fenceUntrustedContent(sliced, "fetch_url", { url: finalUrl }),
 		truncated,
 		bytes: buffer.byteLength,
 		system_note: response.ok

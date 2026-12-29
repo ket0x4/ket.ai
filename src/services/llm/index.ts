@@ -2,7 +2,9 @@ import { runAgentLoop, toolRegistry } from "../../agent";
 import { CONFIG } from "../../config";
 import type { MessageRow } from "../../db/repository";
 import { Repository } from "../../db/repository";
+import type { ChatParticipantRow } from "../../db/repository/types";
 import logger from "../../utils/logger";
+import { foldTurkishText } from "../../utils/text";
 import { getRelevantMemories, type RetrievedMemory } from "../memory";
 import {
 	buildConversationalContextSections,
@@ -39,6 +41,31 @@ function resolveMaxOutputTokens(isAgentic: boolean): number {
 	return isAgentic ? 4096 : 2048;
 }
 
+function detectMentionedUserIds(
+	text: string,
+	participants: ChatParticipantRow[],
+	senderUserId?: number,
+): number[] {
+	const folded = foldTurkishText(text);
+	if (!folded || participants.length === 0) return [];
+	const lower = text.toLowerCase();
+	const matched: number[] = [];
+
+	for (const p of participants) {
+		if (p.user_id <= 0 || p.user_id === senderUserId) continue;
+		const handle = p.username?.toLowerCase();
+		if (handle && handle.length >= 2 && lower.includes(`@${handle}`)) {
+			matched.push(p.user_id);
+			continue;
+		}
+		const name = p.first_name ? foldTurkishText(p.first_name) : "";
+		if (name.length >= 3 && folded.includes(name)) {
+			matched.push(p.user_id);
+		}
+	}
+	return matched.slice(0, 3);
+}
+
 async function loadContextMemories(
 	chatIdStr: string,
 	history: MessageRow[],
@@ -46,6 +73,7 @@ async function loadContextMemories(
 	options: GenerateResponseOptions,
 	lastMessageText: string,
 	targetUserId?: number,
+	mentionedUserIds?: number[],
 ): Promise<RetrievedMemory[]> {
 	if (!chatIdStr) return [];
 	const queryForMemory = options.isSpontaneous
@@ -55,6 +83,7 @@ async function loadContextMemories(
 		activeTopic: topicSummary || undefined,
 		history,
 		senderUserId: targetUserId,
+		mentionedUserIds,
 	});
 }
 
@@ -146,6 +175,16 @@ async function generateResponse(
 			lastMsg,
 		);
 
+		const chatMeta = chatIdStr ? Repository.getChat(chatIdStr) : null;
+		const participants = chatIdStr
+			? Repository.getChatParticipants(chatIdStr, 15)
+			: [];
+		const mentionedUserIds = detectMentionedUserIds(
+			lastMessageText,
+			participants,
+			targetUserId,
+		);
+
 		const memories = await loadContextMemories(
 			chatIdStr,
 			history,
@@ -153,6 +192,7 @@ async function generateResponse(
 			options,
 			lastMessageText,
 			targetUserId,
+			mentionedUserIds,
 		);
 
 		const enableTools = shouldEnableToolsForTurn(options);
@@ -162,6 +202,7 @@ async function generateResponse(
 			options,
 			memories,
 			targetUserId,
+			{ chatTitle: chatMeta?.title, participants },
 		);
 		const messages = buildConversationalMessages(
 			history,

@@ -1,9 +1,16 @@
-import { readdirSync, type Stats, statSync } from "node:fs";
-import { extname, join } from "node:path";
-import { MAX_ARTIFACTS_COUNT, MAX_ARTIFACT_SIZE_BYTES } from "./config";
+import { lstatSync, readdirSync, type Stats } from "node:fs";
+import { basename, extname, join, posix } from "node:path";
+import {
+	MAX_ARTIFACT_SCAN_DEPTH,
+	MAX_ARTIFACT_SIZE_BYTES,
+	MAX_ARTIFACTS_COUNT,
+} from "./config";
 import type { ArtifactType, GeneratedArtifact } from "./types";
 
-const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }> = {
+const ARTIFACT_MIME_MAP: Record<
+	string,
+	{ mimeType: string; type: ArtifactType }
+> = {
 	// Images
 	".png": { mimeType: "image/png", type: "image" },
 	".jpg": { mimeType: "image/jpeg", type: "image" },
@@ -12,9 +19,10 @@ const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }
 	".svg": { mimeType: "image/svg+xml", type: "image" },
 	".gif": { mimeType: "image/gif", type: "image" },
 
-	// Documents, Code & Spreadsheets
+	// Documents, Code, Archives & Mobile Packages
 	".xlsx": {
-		mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		mimeType:
+			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 		type: "document",
 	},
 	".xls": { mimeType: "application/vnd.ms-excel", type: "document" },
@@ -22,18 +30,27 @@ const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }
 	".tsv": { mimeType: "text/tab-separated-values", type: "document" },
 	".pdf": { mimeType: "application/pdf", type: "document" },
 	".docx": {
-		mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		mimeType:
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 		type: "document",
 	},
 	".pptx": {
-		mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		mimeType:
+			"application/vnd.openxmlformats-officedocument.presentationml.presentation",
 		type: "document",
 	},
 	".zip": { mimeType: "application/zip", type: "document" },
 	".tar": { mimeType: "application/x-tar", type: "document" },
 	".gz": { mimeType: "application/gzip", type: "document" },
+	".apk": {
+		mimeType: "application/vnd.android.package-archive",
+		type: "document",
+	},
+	".aab": { mimeType: "application/octet-stream", type: "document" },
 	".json": { mimeType: "application/json", type: "document" },
 	".parquet": { mimeType: "application/octet-stream", type: "document" },
+	".sqlite": { mimeType: "application/vnd.sqlite3", type: "document" },
+	".db": { mimeType: "application/vnd.sqlite3", type: "document" },
 	".txt": { mimeType: "text/plain", type: "document" },
 	".py": { mimeType: "text/x-python", type: "document" },
 	".js": { mimeType: "application/javascript", type: "document" },
@@ -63,38 +80,157 @@ const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }
 	".aac": { mimeType: "audio/aac", type: "audio" },
 };
 
-function isIntermediateArtifact(filename: string): boolean {
-	const lower = filename.toLowerCase();
+const IGNORED_DIRS = new Set([
+	"node_modules",
+	".git",
+	".venv",
+	"__pycache__",
+	".pytest_cache",
+	".mypy_cache",
+	".ruff_cache",
+]);
+
+function isIntermediateArtifact(relPath: string): boolean {
+	const lower = basename(relPath).toLowerCase();
 	if (
 		lower.startsWith("temp_") ||
 		lower.startsWith("tmp_") ||
 		lower.endsWith(".tmp") ||
-		lower.endsWith(".bak")
+		lower.endsWith(".bak") ||
+		lower.endsWith(".pyc") ||
+		lower.endsWith(".pyo")
 	) {
 		return true;
 	}
 	if (
 		lower.startsWith("frame_") &&
-		(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))
+		(lower.endsWith(".png") ||
+			lower.endsWith(".jpg") ||
+			lower.endsWith(".jpeg") ||
+			lower.endsWith(".webp"))
 	) {
 		return true;
 	}
 	return false;
 }
 
+function resolveArtifactMeta(relPath: string): {
+	mimeType: string;
+	type: ArtifactType;
+} {
+	const ext = extname(relPath).toLowerCase();
+	return (
+		ARTIFACT_MIME_MAP[ext] ?? {
+			mimeType: "application/octet-stream",
+			type: "document",
+		}
+	);
+}
+
+interface CandidateArtifact {
+	relPath: string;
+	stats: Stats;
+	meta: { mimeType: string; type: ArtifactType };
+	isExplicit: boolean;
+	isPriority: boolean;
+}
+
+function scanDirectoryRecursive(
+	rootDir: string,
+	currentRel: string,
+	depth: number,
+	sinceMs: number,
+	ignoredRootFiles: Set<string>,
+	targetSet: Set<string> | null,
+	prioritySet: Set<string>,
+	out: CandidateArtifact[],
+	notesOut?: string[],
+): void {
+	if (depth > MAX_ARTIFACT_SCAN_DEPTH) return;
+	const fullDir = currentRel ? join(rootDir, currentRel) : rootDir;
+	let entries: string[];
+	try {
+		entries = readdirSync(fullDir);
+	} catch {
+		return;
+	}
+
+	for (const name of entries) {
+		if (name.startsWith(".")) continue;
+		const relPath = currentRel ? posix.join(currentRel, name) : name;
+		if (depth === 0 && ignoredRootFiles.has(name)) continue;
+
+		const fullPath = join(fullDir, name);
+		let stats: Stats;
+		try {
+			stats = lstatSync(fullPath);
+		} catch {
+			continue;
+		}
+		if (stats.isSymbolicLink()) continue;
+
+		if (stats.isDirectory()) {
+			if (!IGNORED_DIRS.has(name)) {
+				scanDirectoryRecursive(
+					rootDir,
+					relPath,
+					depth + 1,
+					sinceMs,
+					ignoredRootFiles,
+					targetSet,
+					prioritySet,
+					out,
+					notesOut,
+				);
+			}
+			continue;
+		}
+
+		if (!stats.isFile() || stats.size <= 0) continue;
+
+		const lowerRel = relPath.toLowerCase();
+		const lowerBase = name.toLowerCase();
+		const isPriority = prioritySet.has(lowerRel);
+		const isExplicit = Boolean(
+			targetSet && (targetSet.has(lowerRel) || targetSet.has(lowerBase)),
+		);
+
+		if (!isPriority && !isExplicit && stats.mtimeMs < sinceMs) {
+			continue;
+		}
+		if (!isPriority && !isExplicit && isIntermediateArtifact(relPath)) {
+			continue;
+		}
+
+		if (stats.size > MAX_ARTIFACT_SIZE_BYTES) {
+			notesOut?.push(
+				`Skipped '${relPath}' (${(stats.size / (1024 * 1024)).toFixed(1)}MB): exceeds the ${MAX_ARTIFACT_SIZE_BYTES / (1024 * 1024)}MB artifact limit. Compress or split it before sending with send_workspace_file.`,
+			);
+			continue;
+		}
+
+		out.push({
+			relPath,
+			stats,
+			meta: resolveArtifactMeta(relPath),
+			isExplicit,
+			isPriority,
+		});
+	}
+}
+
 /**
- * Scans the workspace directory for generated artifacts using delta snapshotting and intent filtering.
- * Oversized files that were skipped are appended to `notesOut` (when provided) so the agent can be
- * told to compress or split them instead of silently losing the deliverable.
+ * Single-pass mtime-based artifact detector (depth <= 3, universal MIME
+ * fallback, priority support for kernel-captured charts).
  */
 export function detectGeneratedArtifacts(
 	workspaceDir: string,
 	ignoredFileNames: string[] = [],
-	beforeSnapshot?: Map<string, { size: number; mtimeMs: number }>,
+	sinceMs = 0,
 	targetFiles?: string[],
 	notesOut?: string[],
+	priorityFiles: string[] = [],
 ): GeneratedArtifact[] {
-	const artifacts: GeneratedArtifact[] = [];
 	const targetSet =
 		Array.isArray(targetFiles) && targetFiles.length > 0
 			? new Set(
@@ -103,81 +239,50 @@ export function detectGeneratedArtifacts(
 						.filter(Boolean),
 				)
 			: null;
+	const prioritySet = new Set(
+		priorityFiles.map((f) => f.trim().toLowerCase()).filter(Boolean),
+	);
+	const ignoredRootFiles = new Set(ignoredFileNames);
 
-	try {
-		const entries = readdirSync(workspaceDir);
-		const candidateFiles: Array<{
-			file: string;
-			stats: Stats;
-			ext: string;
-			entry: { mimeType: string; type: ArtifactType };
-			isExplicit: boolean;
-		}> = [];
+	const candidates: CandidateArtifact[] = [];
+	// 1-second skew buffer accounts for coarse filesystem mtime granularity.
+	const effectiveSinceMs = sinceMs > 0 ? sinceMs - 1000 : 0;
 
-		for (const file of entries) {
-			if (ignoredFileNames.includes(file) || file.startsWith(".")) continue;
+	scanDirectoryRecursive(
+		workspaceDir,
+		"",
+		0,
+		effectiveSinceMs,
+		ignoredRootFiles,
+		targetSet,
+		prioritySet,
+		candidates,
+		notesOut,
+	);
 
-			const isExplicit = Boolean(targetSet?.has(file.toLowerCase()));
+	// Prioritize explicit/kernel-captured files, then newest mtime first.
+	candidates.sort((a, b) => {
+		if (a.isPriority !== b.isPriority) return a.isPriority ? -1 : 1;
+		if (a.isExplicit !== b.isExplicit) return a.isExplicit ? -1 : 1;
+		return b.stats.mtimeMs - a.stats.mtimeMs;
+	});
 
-			// If not explicitly requested, filter out intermediate frame / temp files
-			if (!isExplicit && isIntermediateArtifact(file)) continue;
+	const hasVideo = candidates.some((c) => c.meta.type === "video");
+	const artifacts: GeneratedArtifact[] = [];
 
-			const filePath = join(workspaceDir, file);
-			try {
-				const stats = statSync(filePath);
-				if (!stats.isFile()) continue;
-
-				// Delta check: only consider newly created or modified files in this run
-				if (beforeSnapshot && beforeSnapshot.has(file)) {
-					const prev = beforeSnapshot.get(file)!;
-					// If size and mtime are identical, it was not created/modified in this turn
-					if (stats.size === prev.size && stats.mtimeMs <= prev.mtimeMs) {
-						continue;
-					}
-				}
-
-				const ext = extname(file).toLowerCase();
-				const entry = ARTIFACT_MIME_MAP[ext];
-				if (!entry || stats.size <= 0) continue;
-
-				if (stats.size > MAX_ARTIFACT_SIZE_BYTES) {
-					notesOut?.push(
-						`Skipped '${file}' (${(stats.size / (1024 * 1024)).toFixed(1)}MB): it exceeds the ${MAX_ARTIFACT_SIZE_BYTES / (1024 * 1024)}MB artifact limit, so it was NOT delivered. Compress or split it (e.g. lower video resolution/bitrate) and send it with send_workspace_file.`,
-					);
-					continue;
-				}
-
-				candidateFiles.push({ file, stats, ext, entry, isExplicit });
-			} catch (err) {
-				console.warn(`[Sandbox] Failed to read potential artifact ${file}:`, err);
-			}
+	for (const item of candidates) {
+		if (targetSet && !item.isExplicit && !item.isPriority) continue;
+		if (hasVideo && !item.isExplicit && !item.isPriority && item.meta.type === "image") {
+			continue;
 		}
-
-		// Check if any video was generated in this turn
-		const hasVideo = candidateFiles.some((c) => c.entry.type === "video");
-
-		for (const item of candidateFiles) {
-			// If targetFiles was specified and this file is not in targetFiles, skip
-			if (targetSet && !item.isExplicit) {
-				continue;
-			}
-
-			// If a video was generated and targetFiles was not explicitly set, omit images (which are usually frames)
-			if (hasVideo && !item.isExplicit && item.entry.type === "image") {
-				continue;
-			}
-
-			artifacts.push({
-				filename: item.file,
-				mimeType: item.entry.mimeType,
-				type: item.entry.type,
-				sizeBytes: item.stats.size,
-			});
-
-			if (artifacts.length >= MAX_ARTIFACTS_COUNT) break;
-		}
-	} catch (err) {
-		console.warn(`[Sandbox] Error scanning workspace for artifacts:`, err);
+		artifacts.push({
+			filename: item.relPath,
+			mimeType: item.meta.mimeType,
+			type: item.meta.type,
+			sizeBytes: item.stats.size,
+		});
+		if (artifacts.length >= MAX_ARTIFACTS_COUNT) break;
 	}
+
 	return artifacts;
 }

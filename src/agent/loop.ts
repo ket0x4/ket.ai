@@ -1,9 +1,7 @@
 import { CONFIG } from "../config";
 import { openAiProvider } from "../services/llm/openAiProvider";
-import {
-	calibrateCharsPerToken,
-	fitMessagesToContextWindow,
-} from "../services/llm/tokenBudget";
+import { fitWithRollingSummary } from "../services/llm/rollingSummary";
+import { calibrateCharsPerToken } from "../services/llm/tokenBudget";
 import type { ChatMessage } from "../services/llm/types";
 import logger from "../utils/logger";
 import type { AgentEvent, AgentEventHandler } from "./events";
@@ -332,14 +330,22 @@ async function generateFinalSummary(
 				"[Agent Notice] Tool execution budget is complete. Answer the user directly based on the tool results above. Do not write fake tool calls or tool links.",
 		},
 	];
-	const fitted = fitMessagesToContextWindow(summaryMessages, {
-		systemInstruction: config.systemInstruction,
-		tools: config.tools,
-		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
-		maxOutputTokens: 1024,
-		maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
-		charsPerToken,
-	});
+	const fitted = await fitWithRollingSummary(
+		summaryMessages,
+		{
+			systemInstruction: config.systemInstruction,
+			tools: config.tools,
+			maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
+			maxOutputTokens: 1024,
+			maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
+			charsPerToken,
+		},
+		{
+			chatId: options.chatId,
+			userId: options.userId,
+			signal: options.signal,
+		},
+	);
 	// Keep the exact same tools array with toolChoice: "none" so the final
 	// summary call reuses the KV prefix cache from the preceding agent step.
 	const result = await openAiProvider.chat(fitted.messages, {
@@ -414,6 +420,27 @@ interface LoopState {
 	validationGraceUsed: Set<string>;
 }
 
+function applyStepCompaction(
+	messages: ChatMessage[],
+	fitted: {
+		messages: ChatMessage[];
+		summarized: boolean;
+		droppedTurns: number;
+		estimatedTokens: number;
+	},
+	traceId: string,
+): void {
+	if (!fitted.summarized && fitted.droppedTurns === 0) return;
+	// Persist compacted prefix into the in-flight loop so subsequent steps
+	// reuse the summary/drop without re-triggering compaction and preserve KV cache.
+	messages.splice(0, messages.length, ...fitted.messages);
+	if (!fitted.summarized) {
+		logger.info(
+			`[Agent:${traceId}] Context guard dropped ${fitted.droppedTurns} older message(s) (est. ${fitted.estimatedTokens} tokens <= ${CONFIG.MAX_CONTEXT_TOKENS}).`,
+		);
+	}
+}
+
 async function runSingleStep(
 	step: number,
 	maxSteps: number,
@@ -430,19 +457,26 @@ async function runSingleStep(
 	const systemInstruction = config.systemInstruction;
 	const maxOut = config.maxOutputTokens ?? 2048;
 
-	const fitted = fitMessagesToContextWindow(messages, {
-		systemInstruction,
-		tools,
-		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
-		maxOutputTokens: maxOut,
-		maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
-		charsPerToken: state.charsPerToken,
-	});
-	if (fitted.droppedTurns > 0) {
-		logger.info(
-			`[Agent:${traceId}] Context guard dropped ${fitted.droppedTurns} older message(s) (est. ${fitted.estimatedTokens} tokens <= ${CONFIG.MAX_CONTEXT_TOKENS}).`,
-		);
+	const fitted = await fitWithRollingSummary(
+		messages,
+		{
+			systemInstruction,
+			tools,
+			maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
+			maxOutputTokens: maxOut,
+			maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
+			charsPerToken: state.charsPerToken,
+		},
+		{
+			chatId: stepOptions.chatId,
+			userId: stepOptions.userId,
+			signal: stepOptions.signal,
+		},
+	);
+	if (stepOptions.signal?.aborted) {
+		return "abort";
 	}
+	applyStepCompaction(messages, fitted, traceId);
 
 	const response = await openAiProvider.chat(fitted.messages, {
 		tools,

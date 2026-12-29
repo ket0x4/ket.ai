@@ -14,6 +14,9 @@ const DEFAULT_CHARS_PER_TOKEN = 3.6;
 const IMAGE_TOKEN_ESTIMATE = 1024;
 const SAFETY_MARGIN_TOKENS = 256;
 const COMPACT_HIGH_WATER_RATIO = 0.75;
+const COMPACT_LOW_WATER_RATIO = 0.65;
+export const CONVERSATION_SUMMARY_OPEN_TAG = "<conversation_summary>";
+export const CONVERSATION_SUMMARY_CLOSE_TAG = "</conversation_summary>";
 
 const TRUNCATED_RESULT_FIELDS = [
 	"stdout",
@@ -92,6 +95,9 @@ function compactMessage(msg: ChatMessage, shrinkText: boolean): ChatMessage {
 	if (msg.role === "tool") return compactToolMessage(msg);
 
 	if (shrinkText && typeof msg.content === "string") {
+		if (msg.content.trim().startsWith(CONVERSATION_SUMMARY_OPEN_TAG)) {
+			return msg;
+		}
 		const nextContent = compactTextValue(msg.content);
 		return nextContent === msg.content ? msg : { ...msg, content: nextContent };
 	}
@@ -178,31 +184,47 @@ function findActiveTurnIndex(list: ChatMessage[]): number {
 	return Math.max(0, list.length - 1);
 }
 
+function computeDropCount(working: ChatMessage[], activeIdx: number): number {
+	let count = 1;
+	// Drop user + following assistant pair together when before activeIdx
+	if (
+		working[0]?.role === "user" &&
+		working[1]?.role === "assistant" &&
+		activeIdx >= 2
+	) {
+		count = 2;
+	}
+	// Never leave orphaned `tool` messages after dropping their preceding assistant(toolCalls)
+	while (count < activeIdx && working[count]?.role === "tool") {
+		count++;
+	}
+	return count;
+}
+
 function dropOldestHistoryTurns(
 	working: ChatMessage[],
 	staticChars: number,
-	inputTokenBudget: number,
+	targetTokenBudget: number,
 	ratio: number,
 ): {
 	droppedTurns: number;
+	droppedMessages: ChatMessage[];
 	totalChars: number;
 	mediaCount: number;
 	tokens: number;
 } {
 	let droppedTurns = 0;
+	const droppedMessages: ChatMessage[] = [];
 	let size = estimatePayloadSize(working, staticChars);
 	let tokens = estimateTokens(size.totalChars, size.mediaCount, ratio);
 
-	while (tokens > inputTokenBudget) {
+	while (tokens > targetTokenBudget) {
 		const activeIdx = findActiveTurnIndex(working);
 		if (activeIdx <= 0) break;
 
-		const dropPair =
-			working[0]?.role === "user" &&
-			working[1]?.role === "assistant" &&
-			activeIdx >= 2;
-		const count = dropPair ? 2 : 1;
-		working.splice(0, count);
+		const count = computeDropCount(working, activeIdx);
+		const removed = working.splice(0, count);
+		droppedMessages.push(...removed);
 		droppedTurns += count;
 
 		size = estimatePayloadSize(working, staticChars);
@@ -211,10 +233,20 @@ function dropOldestHistoryTurns(
 
 	return {
 		droppedTurns,
+		droppedMessages,
 		totalChars: size.totalChars,
 		mediaCount: size.mediaCount,
 		tokens,
 	};
+}
+
+export interface ContextBudgetResult {
+	messages: ChatMessage[];
+	estimatedTokens: number;
+	totalChars: number;
+	mediaCount: number;
+	droppedTurns: number;
+	droppedMessages: ChatMessage[];
 }
 
 /**
@@ -229,13 +261,7 @@ function dropOldestHistoryTurns(
 export function fitMessagesToContextWindow(
 	messages: ChatMessage[],
 	options: ContextBudgetOptions,
-): {
-	messages: ChatMessage[];
-	estimatedTokens: number;
-	totalChars: number;
-	mediaCount: number;
-	droppedTurns: number;
-} {
+): ContextBudgetResult {
 	const ratio = options.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN;
 	const inputTokenBudget = Math.max(
 		1024,
@@ -267,6 +293,7 @@ export function fitMessagesToContextWindow(
 			totalChars: initialSize.totalChars,
 			mediaCount: initialSize.mediaCount,
 			droppedTurns: 0,
+			droppedMessages: [],
 		};
 	}
 
@@ -284,13 +311,15 @@ export function fitMessagesToContextWindow(
 		}
 	}
 
-	// Stage 2: Progressively drop oldest history turns
-	let { droppedTurns, totalChars, mediaCount, tokens } = dropOldestHistoryTurns(
-		working,
-		staticChars,
-		inputTokenBudget,
-		ratio,
+	// Stage 2: Progressively drop oldest history turns down to the 65% low-water
+	// target (hysteresis) so prepending a rolling summary stays safely under
+	// budget and subsequent turns preserve KV prefix cache.
+	const lowWaterTarget = Math.max(
+		1024,
+		Math.floor(inputTokenBudget * COMPACT_LOW_WATER_RATIO),
 	);
+	let { droppedTurns, droppedMessages, totalChars, mediaCount, tokens } =
+		dropOldestHistoryTurns(working, staticChars, lowWaterTarget, ratio);
 
 	// Stage 3: Last resort — aggressively trim any remaining oversized tool results
 	let aggressiveTrim = false;
@@ -317,5 +346,6 @@ export function fitMessagesToContextWindow(
 		totalChars,
 		mediaCount,
 		droppedTurns,
+		droppedMessages,
 	};
 }

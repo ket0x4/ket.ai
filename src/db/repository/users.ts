@@ -1,5 +1,8 @@
 import logger from "../../utils/logger";
+import { foldTurkishText } from "../../utils/text";
+import { db } from "../index";
 import { stmts } from "./statements";
+import type { ChatParticipantRow, RepositorySelf } from "./types";
 
 // ponytail: In-memory Sets for instant O(1) opt-out check on every message.
 // Ceiling: multi-instance scaling; upgrade path: Redis Set or PubSub if scaled horizontally.
@@ -106,5 +109,73 @@ export const userMethods = {
 			totalMemories: res?.total_memories || 0,
 			totalGroups: res?.total_groups || 0,
 		};
+	},
+
+	/**
+	 * Lists active non-opted-out human participants of a chat ordered by recent
+	 * activity (used for environment awareness and person resolution).
+	 */
+	getChatParticipants(
+		this: RepositorySelf,
+		chatId: string,
+		limit = 20,
+	): ChatParticipantRow[] {
+		const rows = db
+			.prepare(
+				`SELECT u.user_id, u.first_name, u.username,
+				        COUNT(m.id) as message_count,
+				        MAX(m.sent_at) as last_seen_at
+				 FROM messages m
+				 JOIN users u ON m.user_id = u.user_id
+				 WHERE m.chat_id = ? AND m.is_bot_reply = 0 AND m.user_id > 0 AND u.is_opted_out = 0
+				 GROUP BY u.user_id
+				 ORDER BY last_seen_at DESC, message_count DESC
+				 LIMIT ?`,
+			)
+			.all(chatId, limit) as ChatParticipantRow[];
+		return rows.filter((r) => !this.isUserOptedOut(r.user_id));
+	},
+
+	/**
+	 * Resolves a person reference (numeric user_id, @username, or first name)
+	 * against the chat's known participants using Turkish-folded matching.
+	 */
+	findChatParticipant(
+		this: RepositorySelf,
+		chatId: string,
+		personQuery: string,
+	): ChatParticipantRow | null {
+		const raw = personQuery.trim();
+		if (!raw) return null;
+
+		const participants = this.getChatParticipants(chatId, 100);
+		const numericId = Number.parseInt(raw.replace(/^#/, ""), 10);
+		if (
+			Number.isFinite(numericId) &&
+			String(numericId) === raw.replace(/^#/, "")
+		) {
+			return participants.find((p) => p.user_id === numericId) ?? null;
+		}
+
+		const cleanHandle = raw.replace(/^@/, "").toLowerCase();
+		const exactUsername = participants.find(
+			(p) => p.username?.toLowerCase() === cleanHandle,
+		);
+		if (exactUsername) return exactUsername;
+
+		const foldedQuery = foldTurkishText(raw);
+		const exactName = participants.find(
+			(p) => p.first_name && foldTurkishText(p.first_name) === foldedQuery,
+		);
+		if (exactName) return exactName;
+
+		return (
+			participants.find(
+				(p) =>
+					(p.first_name &&
+						foldTurkishText(p.first_name).includes(foldedQuery)) ||
+					p.username?.toLowerCase().includes(cleanHandle),
+			) ?? null
+		);
 	},
 };

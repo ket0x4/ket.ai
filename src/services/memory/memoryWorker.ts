@@ -17,11 +17,11 @@ type DurableCategory = "PROFILE" | "DYNAMIC";
 type DiffAction = "ADD" | "UPDATE" | "DELETE";
 
 interface RawStateDiffOp {
-	action?: string;
-	target_id?: number;
-	user_id?: number;
-	fact?: string;
-	category?: string;
+	action?: string | null;
+	target_id?: number | null;
+	user_id?: number | null;
+	fact?: string | null;
+	category?: string | null;
 }
 
 const MEMORY_DIFF_OP_SCHEMA = {
@@ -130,14 +130,12 @@ Recent Chat Log:
 ${formattedHistory}`;
 }
 
-function getStateDiffSchema(): Record<string, unknown> {
-	return {
-		type: "ARRAY",
-		items: MEMORY_DIFF_OP_SCHEMA,
-	};
-}
+const STATE_DIFF_SCHEMA: Record<string, unknown> = {
+	type: "ARRAY",
+	items: MEMORY_DIFF_OP_SCHEMA,
+};
 
-function normalizeDurableCategory(category?: string): DurableCategory {
+function normalizeDurableCategory(category?: string | null): DurableCategory {
 	return category === "DYNAMIC" ? "DYNAMIC" : "PROFILE";
 }
 
@@ -225,6 +223,38 @@ function parseAddOp(
 	};
 }
 
+function parseDeleteOp(
+	item: RawStateDiffOp,
+	existingById: Map<number, MemoryItem>,
+): number | null {
+	return typeof item.target_id === "number" && existingById.has(item.target_id)
+		? item.target_id
+		: null;
+}
+
+function routeSingleStateDiffOp(
+	item: unknown,
+	existingById: Map<number, MemoryItem>,
+	participants: Map<number, ParticipantInfo>,
+	adds: ParsedOps["adds"],
+	updates: ParsedOps["updates"],
+	deleteSet: Set<number>,
+): void {
+	if (!item || typeof item !== "object") return;
+	const op = item as RawStateDiffOp;
+	const action = op.action as DiffAction | undefined;
+	if (action === "DELETE") {
+		const id = parseDeleteOp(op, existingById);
+		if (id !== null) deleteSet.add(id);
+	} else if (action === "UPDATE") {
+		const parsed = parseUpdateOp(op, existingById, participants);
+		if (parsed) updates.push(parsed);
+	} else if (action === "ADD") {
+		const parsed = parseAddOp(op, participants);
+		if (parsed) adds.push(parsed);
+	}
+}
+
 function parseStateDiffOps(
 	rawOps: unknown[],
 	humanMessages: MessageRow[],
@@ -239,21 +269,15 @@ function parseStateDiffOps(
 	const updates: ParsedOps["updates"] = [];
 	const deleteSet = new Set<number>();
 
-	for (const item of rawOps as RawStateDiffOp[]) {
-		const action = item.action as DiffAction | undefined;
-		if (
-			action === "DELETE" &&
-			typeof item.target_id === "number" &&
-			existingById.has(item.target_id)
-		) {
-			deleteSet.add(item.target_id);
-		} else if (action === "UPDATE") {
-			const parsed = parseUpdateOp(item, existingById, participants);
-			if (parsed) updates.push(parsed);
-		} else if (action === "ADD") {
-			const parsed = parseAddOp(item, participants);
-			if (parsed) adds.push(parsed);
-		}
+	for (const item of rawOps) {
+		routeSingleStateDiffOp(
+			item,
+			existingById,
+			participants,
+			adds,
+			updates,
+			deleteSet,
+		);
 	}
 
 	for (const u of updates) deleteSet.delete(u.targetId);
@@ -348,8 +372,8 @@ async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 	try {
 		const diffOps = await openAiProvider.generateStructured<unknown[]>(
 			prompt,
-			getStateDiffSchema(),
-			"Evaluate whether recent chat messages change participants' durable memory state. Return ADD/UPDATE/DELETE JSON operations, or [] for NO-OP.",
+			STATE_DIFF_SCHEMA,
+			"Evaluate whether recent chat messages change participants' durable memory state. Return ADD/UPDATE/DELETE operations, or an empty list for NO-OP.",
 			undefined,
 			{ chatId: chatIdStr, callType: "memory" },
 		);

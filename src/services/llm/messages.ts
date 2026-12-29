@@ -1,6 +1,8 @@
 import { CONFIG } from "../../config";
 import type { MessageRow } from "../../db/repository";
+import type { ChatParticipantRow } from "../../db/repository/types";
 import { cleanUserText, resolveMessageFallback } from "../../utils/text";
+import { fenceUntrustedContent } from "../../utils/untrustedContent";
 import { botUsername } from "../bot/instance";
 import type { RetrievedMemory } from "../memory";
 import type { PreparedDocumentContext } from "../perception/documentPerception";
@@ -372,21 +374,61 @@ function formatBackgroundChatSection(
 	return `### RECENT GROUP CHAT LOG (BACKGROUND ONLY - DO NOT ANSWER THESE OLD MESSAGES) ###\n${lines.join("\n")}`;
 }
 
+function formatChatEnvironmentSection(
+	chatId: string | undefined,
+	chatTitle: string | null | undefined,
+	topicSummary: string | null,
+	participants: ChatParticipantRow[] | undefined,
+): string | undefined {
+	const lines: string[] = [];
+	const isGroup = Boolean(chatId?.startsWith("-"));
+
+	if (isGroup && chatTitle?.trim()) {
+		lines.push(`Group: ${chatTitle.trim()}`);
+	}
+	if (
+		topicSummary &&
+		topicSummary !== "General chat is going on, no specific topic."
+	) {
+		lines.push(`Current topic: ${topicSummary}`);
+	}
+	if (isGroup && participants && participants.length > 0) {
+		const roster = participants
+			.slice(0, 12)
+			.map((p) => {
+				const name = p.first_name?.trim() || "Unnamed";
+				const handle = p.username ? ` @${p.username}` : "";
+				return `${name}${handle} (#${p.user_id})`;
+			})
+			.join(", ");
+		lines.push(`Active members: ${roster}`);
+	}
+
+	if (lines.length === 0) return undefined;
+	return `### CHAT ENVIRONMENT ###\n${lines.join("\n")}`;
+}
+
 export function buildConversationalContextSections(
 	history: MessageRow[],
 	topicSummary: string | null,
 	options: GenerateResponseOptions,
 	memories: RetrievedMemory[],
 	targetUserId?: number,
+	chatEnv?: {
+		chatTitle?: string | null;
+		participants?: ChatParticipantRow[];
+	},
 ): string[] {
 	const sections: string[] = [];
 
-	if (
-		options.isSpontaneous &&
-		topicSummary &&
-		topicSummary !== "General chat is going on, no specific topic."
-	) {
-		sections.push(`### ACTIVE CONVERSATION TOPIC ###\n${topicSummary}`);
+	const envSection = formatChatEnvironmentSection(
+		options.chatId,
+		chatEnv?.chatTitle,
+		topicSummary,
+		chatEnv?.participants,
+	);
+	if (envSection) {
+		sections.push(envSection);
 	}
 
 	const backgroundChatSection = formatBackgroundChatSection(history, options);
@@ -412,7 +454,9 @@ export function buildConversationalContextSections(
 			docLines.push(`Summary Hint: ${options.document.summaryHint}`);
 		}
 		if (options.document.textContent) {
-			docLines.push(`Content Preview:\n${options.document.textContent}`);
+			docLines.push(
+				`Content Preview:\n${fenceUntrustedContent(options.document.textContent, "uploaded_document", { filename: options.document.fileName })}`,
+			);
 		}
 		sections.push(docLines.join("\n"));
 	}

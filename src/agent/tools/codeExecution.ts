@@ -33,7 +33,7 @@ type ArtifactType = "image" | "document" | "video" | "audio";
 
 // Mirrors the sandbox server's MAX_TIMEOUT_MS so the model cannot request more
 // than the container will allow.
-const MAX_EXECUTION_TIMEOUT_MS = 120_000;
+const MAX_EXECUTION_TIMEOUT_MS = 300_000;
 
 interface CodeExecutionArtifact {
 	filename: string;
@@ -288,7 +288,7 @@ export const codeExecutionTool: AgentTool<
 > = {
 	name: "execute_code",
 	description:
-		"Run Python 3.12, JS, TS, or Bash in Linux sandbox (internet, persistent workspace). Preinstalled — Py: requests,httpx,bs4,lxml,curl_cffi,patchright(chromium ready),numpy,pandas,polars,matplotlib,seaborn,pillow,sympy,scipy,openpyxl,xlsxwriter,reportlab,tabulate,yfinance,duckdb,uv; CLI: bash,bun,curl,wget,aria2c,jq,git,unzip,ffmpeg,android(android-cli). Pass packages only for unlisted Py(uv)/JS(bun) libs; sudo apt-get available for missing CLI tools.",
+		"Run Python 3.12 (persistent REPL kernel per chat; plt.show() auto-saves PNGs), JS, TS, or Bash in Linux sandbox (internet, 1GB persistent workspace). Preinstalled — Py: requests,httpx,bs4,lxml,curl_cffi,patchright(chromium ready),numpy,pandas,polars,matplotlib,seaborn,pillow,sympy,scipy,openpyxl,xlsxwriter,reportlab,tabulate,yfinance,duckdb,uv; CLI: bash,bun,curl,wget,aria2c,jq,git,unzip,ffmpeg,android(android-cli). Pass packages only for unlisted Py(uv)/JS(bun) libs; sudo apt-get available for missing CLI tools.",
 	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
@@ -315,7 +315,7 @@ export const codeExecutionTool: AgentTool<
 			},
 			timeoutMs: {
 				type: "INTEGER",
-				description: "Optional timeout in ms (1000-120000).",
+				description: "Optional timeout in ms (1000-300000).",
 			},
 		},
 		required: ["language", "code"],
@@ -367,7 +367,7 @@ export const bashExecutionTool: AgentTool<
 			},
 			timeoutMs: {
 				type: "INTEGER",
-				description: "Optional timeout in ms (1000-120000).",
+				description: "Optional timeout in ms (1000-300000).",
 			},
 		},
 		required: ["command"],

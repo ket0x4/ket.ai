@@ -1,31 +1,70 @@
 import { existsSync } from "node:fs";
+import { MAX_OUTPUT_BYTES } from "./config";
 import { getSafeEnv } from "./workspace";
 
-async function streamReader(
-	stream: ReadableStream<Uint8Array>,
+const TRUNCATED_SUFFIX = "\n\n[... output truncated due to 256KB limit ...]";
+
+interface CappedStreamBuffer {
+	text: string;
+	bytes: number;
+	truncated: boolean;
+}
+
+function appendCapped(
+	buf: CappedStreamBuffer,
+	chunk: string,
 	onChunk?: (chunk: string) => void,
-): Promise<string> {
+): void {
+	if (buf.truncated) return;
+	const chunkBytes = Buffer.byteLength(chunk, "utf-8");
+	if (buf.bytes + chunkBytes > MAX_OUTPUT_BYTES) {
+		const remaining = Math.max(0, MAX_OUTPUT_BYTES - buf.bytes);
+		const slice = remaining > 0 ? chunk.slice(0, remaining) : "";
+		if (slice) {
+			buf.text += slice;
+			try {
+				onChunk?.(slice);
+			} catch {}
+		}
+		buf.text += TRUNCATED_SUFFIX;
+		buf.bytes = MAX_OUTPUT_BYTES;
+		buf.truncated = true;
+		try {
+			onChunk?.(TRUNCATED_SUFFIX);
+		} catch {}
+		return;
+	}
+	buf.text += chunk;
+	buf.bytes += chunkBytes;
+	try {
+		onChunk?.(chunk);
+	} catch {}
+}
+
+/**
+ * Drains a ReadableStream completely so the child process never blocks on a
+ * full pipe, while capping RAM retention at `MAX_OUTPUT_BYTES`.
+ */
+async function drainCappedStream(
+	stream: ReadableStream<Uint8Array>,
+	buf: CappedStreamBuffer,
+	onChunk?: (chunk: string) => void,
+): Promise<void> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
-	let accumulated = "";
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
-			if (value) {
+			if (!value) continue;
+			if (!buf.truncated) {
 				const text = decoder.decode(value, { stream: true });
-				accumulated += text;
-				if (onChunk) {
-					try {
-						onChunk(text);
-					} catch {}
-				}
+				appendCapped(buf, text, onChunk);
 			}
 		}
 	} finally {
 		reader.releaseLock();
 	}
-	return accumulated;
 }
 
 export async function runCommand(
@@ -35,7 +74,12 @@ export async function runCommand(
 	onStdoutChunk?: (chunk: string) => void,
 	onStderrChunk?: (chunk: string) => void,
 	onProcess?: (cancel: () => void) => void,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+): Promise<{
+	stdout: string;
+	stderr: string;
+	exitCode: number;
+	truncated: boolean;
+}> {
 	// Start a new process group where `setsid` is available so cancellation
 	// also terminates descendants such as shell pipelines and browser processes.
 	const canCreateProcessGroup =
@@ -48,22 +92,9 @@ export async function runCommand(
 	});
 	let settled = false;
 	let cancelled = false;
-	// Buffer output as it streams so a timeout or cancel can still return the
-	// partial stdout/stderr produced before the process was killed.
-	let stdoutBuffer = "";
-	let stderrBuffer = "";
-	const emitStdout = (chunk: string) => {
-		stdoutBuffer += chunk;
-		try {
-			onStdoutChunk?.(chunk);
-		} catch {}
-	};
-	const emitStderr = (chunk: string) => {
-		stderrBuffer += chunk;
-		try {
-			onStderrChunk?.(chunk);
-		} catch {}
-	};
+	const stdoutBuf: CappedStreamBuffer = { text: "", bytes: 0, truncated: false };
+	const stderrBuf: CappedStreamBuffer = { text: "", bytes: 0, truncated: false };
+
 	const cancel = () => {
 		if (settled) return;
 		cancelled = true;
@@ -84,15 +115,17 @@ export async function runCommand(
 		stdout: string;
 		stderr: string;
 		exitCode: number;
+		truncated: boolean;
 	}>((resolve) => {
 		timer = setTimeout(() => {
 			cancel();
 			settled = true;
 			const note = `Execution timed out after ${timeoutMs}ms.`;
 			resolve({
-				stdout: stdoutBuffer,
-				stderr: stderrBuffer ? `${stderrBuffer}\n${note}` : note,
+				stdout: stdoutBuf.text,
+				stderr: stderrBuf.text ? `${stderrBuf.text}\n${note}` : note,
 				exitCode: 124,
+				truncated: stdoutBuf.truncated || stderrBuf.truncated,
 			});
 		}, timeoutMs);
 	});
@@ -100,25 +133,27 @@ export async function runCommand(
 	const executionPromise = (async () => {
 		try {
 			await Promise.all([
-				streamReader(proc.stdout, emitStdout),
-				streamReader(proc.stderr, emitStderr),
+				drainCappedStream(proc.stdout, stdoutBuf, onStdoutChunk),
+				drainCappedStream(proc.stderr, stderrBuf, onStderrChunk),
 			]);
 			const exitCode = await proc.exited;
 			settled = true;
 			if (timer) clearTimeout(timer);
 
 			return {
-				stdout: stdoutBuffer,
-				stderr: stderrBuffer,
+				stdout: stdoutBuf.text,
+				stderr: stderrBuf.text,
 				exitCode: cancelled ? 130 : exitCode,
+				truncated: stdoutBuf.truncated || stderrBuf.truncated,
 			};
 		} catch (err) {
 			if (timer) clearTimeout(timer);
 			const message = `Process error: ${err instanceof Error ? err.message : String(err)}`;
 			return {
-				stdout: stdoutBuffer,
-				stderr: stderrBuffer ? `${stderrBuffer}\n${message}` : message,
+				stdout: stdoutBuf.text,
+				stderr: stderrBuf.text ? `${stderrBuf.text}\n${message}` : message,
 				exitCode: 1,
+				truncated: stdoutBuf.truncated || stderrBuf.truncated,
 			};
 		}
 	})();

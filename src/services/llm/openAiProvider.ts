@@ -5,13 +5,22 @@ import { CONFIG } from "../../config";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
 import {
-	currentModelSupportsVision,
+	isResponseFormatUnsupportedError,
+	isStrictJsonSchemaUnsupportedError,
 	isVisionUnsupportedError,
-	markCurrentModelNoVision,
+	markModelNoStrictJsonSchema,
+	markModelNoVision,
+	modelSupportsStrictJsonSchema,
+	modelSupportsVision,
 } from "./capabilities";
 import { getOpenAiClient } from "./client";
 import { runApiCall } from "./middleware";
-import { normalizeSchemaSafely, parseStructuredJson } from "./structuredJson";
+import { type ModelTier, resolveModelForTier } from "./modelRouter";
+import {
+	buildStrictJsonSchema,
+	normalizeSchemaSafely,
+	parseStructuredJson,
+} from "./structuredJson";
 import type {
 	ChatMessage,
 	LlmChatOptions,
@@ -39,6 +48,8 @@ function extractUsage(
 
 function recordUsage(
 	usage: LlmUsage | undefined,
+	model: string,
+	tier: ModelTier,
 	usageContext?: LlmUsageContext,
 	defaultCallType: "chat" | "structured" = "chat",
 	durationMs?: number,
@@ -52,13 +63,13 @@ function recordUsage(
 	const timing =
 		typeof durationMs === "number" ? ` duration=${durationMs}ms` : "";
 	logger.info(
-		`[LLM Usage] model=${CONFIG.OPENAI_MODEL} type=${callType} prompt=${usage.promptTokens} cached=${usage.cachedTokens} (${hitPct}%) completion=${usage.completionTokens}${timing}`,
+		`[LLM Usage] model=${model} tier=${tier} type=${callType} prompt=${usage.promptTokens} cached=${usage.cachedTokens} (${hitPct}%) completion=${usage.completionTokens}${timing}`,
 	);
 	try {
 		Repository.recordTokenUsage({
 			chatId: usageContext?.chatId ?? null,
 			userId: usageContext?.userId ?? null,
-			model: CONFIG.OPENAI_MODEL,
+			model,
 			callType,
 			promptTokens: usage.promptTokens,
 			completionTokens: usage.completionTokens,
@@ -207,6 +218,25 @@ function appendOrMergeMessage(
 		prev.content = `${prev.content}\n\n${converted.content}`;
 		return;
 	}
+	// Merge plain leading user message (e.g. <conversation_summary>) into a
+	// following multimodal user message to avoid consecutive user turns.
+	if (
+		prev?.role === "user" &&
+		typeof prev.content === "string" &&
+		converted.role === "user" &&
+		Array.isArray(converted.content)
+	) {
+		const textPart = converted.content.find((p) => p.type === "text");
+		if (textPart && textPart.type === "text") {
+			textPart.text = textPart.text
+				? `${prev.content}\n\n${textPart.text}`
+				: prev.content;
+		} else {
+			converted.content.unshift({ type: "text", text: prev.content });
+		}
+		out[out.length - 1] = converted;
+		return;
+	}
 
 	out.push(converted);
 }
@@ -236,9 +266,10 @@ function convertMessages(
 }
 
 function buildChatParams(
+	model: string,
 	messages: ChatMessage[],
 	options?: LlmChatOptions,
-	allowVision = currentModelSupportsVision(),
+	allowVision = modelSupportsVision(model),
 ): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
 	prompt_cache_key?: string;
 } {
@@ -256,7 +287,7 @@ function buildChatParams(
 	const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
 		prompt_cache_key?: string;
 	} = {
-		model: CONFIG.OPENAI_MODEL,
+		model,
 		messages: openAiMessages,
 		max_tokens: safeMaxTokens,
 	};
@@ -274,6 +305,78 @@ function buildChatParams(
 	return params;
 }
 
+async function callStructuredFallback(
+	client: OpenAI,
+	model: string,
+	prompt: string,
+	schema: Record<string, unknown> | undefined,
+	isArraySchema: boolean,
+	systemInstruction: string | undefined,
+	signal: AbortSignal | undefined,
+	allowJsonObjectFormat = true,
+): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+	const schemaDescription =
+		schema && typeof schema === "object"
+			? `Schema: ${JSON.stringify(normalizeSchemaSafely(schema))}`
+			: "";
+	const fallbackSystem = [
+		systemInstruction || "Return strictly valid JSON.",
+		isArraySchema
+			? "Return ONLY a raw JSON array matching the schema (no markdown)."
+			: "Return ONLY a raw JSON object matching the schema (no markdown).",
+		schemaDescription,
+	]
+		.filter(Boolean)
+		.join("\n");
+	const fallbackFormat:
+		| OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"]
+		| undefined =
+		!isArraySchema && allowJsonObjectFormat
+			? { type: "json_object" }
+			: undefined;
+
+	try {
+		return await runApiCall(
+			() =>
+				client.chat.completions.create(
+					{
+						model,
+						messages: [
+							{ role: "system", content: fallbackSystem },
+							{ role: "user", content: prompt },
+						],
+						...(fallbackFormat && { response_format: fallbackFormat }),
+						max_tokens: 2048,
+					},
+					{ signal },
+				),
+			{
+				retries: 3,
+				baseDelayMs: 500,
+				delayGrowth: "exponential",
+				logLabel: "OpenAI",
+			},
+		);
+	} catch (err) {
+		if (fallbackFormat && isResponseFormatUnsupportedError(err)) {
+			logger.warn(
+				`[OpenAI] Model '${model}' rejected json_object response_format; retrying with plain JSON prompt.`,
+			);
+			return callStructuredFallback(
+				client,
+				model,
+				prompt,
+				schema,
+				isArraySchema,
+				systemInstruction,
+				signal,
+				false,
+			);
+		}
+		throw err;
+	}
+}
+
 class OpenAiProvider implements LlmProvider {
 	readonly name = "openai" as const;
 
@@ -283,16 +386,22 @@ class OpenAiProvider implements LlmProvider {
 	): Promise<LlmChatResult> {
 		const client = getOpenAiClient();
 		const startedAt = Date.now();
+		const resolved = resolveModelForTier(options?.tier ?? "primary");
 		const hasImageInput = messages.some((m) =>
 			m.media?.mimeType.toLowerCase().startsWith("image/"),
 		);
-		const initialAllowVision = currentModelSupportsVision();
+		const initialAllowVision = modelSupportsVision(resolved.model);
 		if (hasImageInput && !initialAllowVision) {
 			logger.debug(
-				`[OpenAI] Stripping image input proactively for non-vision model '${CONFIG.OPENAI_MODEL}'.`,
+				`[OpenAI] Stripping image input proactively for non-vision model '${resolved.model}'.`,
 			);
 		}
-		const params = buildChatParams(messages, options, initialAllowVision);
+		const params = buildChatParams(
+			resolved.model,
+			messages,
+			options,
+			initialAllowVision,
+		);
 
 		let completion: OpenAI.Chat.Completions.ChatCompletion;
 		try {
@@ -312,14 +421,19 @@ class OpenAiProvider implements LlmProvider {
 				initialAllowVision &&
 				isVisionUnsupportedError(err)
 			) {
-				markCurrentModelNoVision();
+				markModelNoVision(resolved.model);
 				if (options?.skipVisionFallback) {
 					throw err;
 				}
 				logger.warn(
-					`[OpenAI] Retrying chat request without image input for model '${CONFIG.OPENAI_MODEL}'.`,
+					`[OpenAI] Retrying chat request without image input for model '${resolved.model}'.`,
 				);
-				const textOnlyParams = buildChatParams(messages, options, false);
+				const textOnlyParams = buildChatParams(
+					resolved.model,
+					messages,
+					options,
+					false,
+				);
 				completion = await runApiCall(
 					() =>
 						client.chat.completions.create(textOnlyParams, {
@@ -341,7 +455,14 @@ class OpenAiProvider implements LlmProvider {
 		const text = choice?.message?.content?.trim() || "";
 		const toolCalls = extractFunctionCalls({ choices: completion.choices });
 		const usage = extractUsage(completion.usage);
-		recordUsage(usage, options?.usageContext, "chat", Date.now() - startedAt);
+		recordUsage(
+			usage,
+			resolved.model,
+			resolved.tier,
+			options?.usageContext,
+			"chat",
+			Date.now() - startedAt,
+		);
 		return { text, toolCalls, choices: completion.choices, usage };
 	}
 
@@ -351,61 +472,101 @@ class OpenAiProvider implements LlmProvider {
 		systemInstruction?: string,
 		signal?: AbortSignal,
 		usageContext?: LlmUsageContext,
+		tier: ModelTier = "fast",
 	): Promise<T> {
 		const client = getOpenAiClient();
-
-		const isArraySchema =
-			schema &&
-			typeof schema === "object" &&
-			(schema.type === "ARRAY" ||
-				(schema as { type?: string }).type === "array");
-
-		let schemaDescription = "";
-		if (schema && typeof schema === "object") {
-			schemaDescription = `Schema: ${JSON.stringify(normalizeSchemaSafely(schema))}`;
-		}
-
-		const systemPrompt = [
-			systemInstruction || "Return strictly valid JSON.",
-			isArraySchema
-				? "Return ONLY a raw JSON array matching the schema (no markdown)."
-				: "Return ONLY a raw JSON object matching the schema (no markdown).",
-			schemaDescription,
-		]
-			.filter(Boolean)
-			.join("\n");
-
-		const responseFormat:
-			| OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"]
-			| undefined = isArraySchema ? undefined : { type: "json_object" };
-
+		const resolved = resolveModelForTier(tier);
 		const startedAt = Date.now();
-		const completion = await runApiCall(
-			() =>
-				client.chat.completions.create(
-					{
-						model: CONFIG.OPENAI_MODEL,
-						messages: [
-							{ role: "system", content: systemPrompt },
-							{ role: "user", content: prompt },
-						],
-						...(responseFormat && { response_format: responseFormat }),
-						max_tokens: 2048,
-					},
-					{ signal },
-				),
-			{
-				retries: 3,
-				baseDelayMs: 500,
-				delayGrowth: "exponential",
-				logLabel: "OpenAI",
-			},
+
+		const isArraySchema = Boolean(
+			schema &&
+				typeof schema === "object" &&
+				(schema.type === "ARRAY" ||
+					(schema as { type?: string }).type === "array"),
 		);
 
+		let completion: OpenAI.Chat.Completions.ChatCompletion;
+		const tryStrict = Boolean(
+			schema &&
+				typeof schema === "object" &&
+				modelSupportsStrictJsonSchema(resolved.model),
+		);
+
+		if (tryStrict && schema) {
+			const strictSpec = buildStrictJsonSchema(schema);
+			const strictSystem = [
+				systemInstruction || "Return strictly valid JSON matching the schema.",
+				strictSpec.wrappedArray
+					? 'Return the list inside the root JSON object under the "items" array key.'
+					: "",
+			]
+				.filter(Boolean)
+				.join("\n");
+			try {
+				completion = await runApiCall(
+					() =>
+						client.chat.completions.create(
+							{
+								model: resolved.model,
+								messages: [
+									{ role: "system", content: strictSystem },
+									{ role: "user", content: prompt },
+								],
+								response_format: {
+									type: "json_schema",
+									json_schema: {
+										name: "structured_response",
+										strict: true,
+										schema: strictSpec.schema,
+									},
+								},
+								max_tokens: 2048,
+							},
+							{ signal },
+						),
+					{
+						retries: 3,
+						baseDelayMs: 500,
+						delayGrowth: "exponential",
+						logLabel: "OpenAI",
+					},
+				);
+			} catch (err) {
+				if (!isStrictJsonSchemaUnsupportedError(err)) throw err;
+				markModelNoStrictJsonSchema(resolved.model);
+				completion = await callStructuredFallback(
+					client,
+					resolved.model,
+					prompt,
+					schema,
+					isArraySchema,
+					systemInstruction,
+					signal,
+				);
+			}
+		} else {
+			completion = await callStructuredFallback(
+				client,
+				resolved.model,
+				prompt,
+				schema,
+				isArraySchema,
+				systemInstruction,
+				signal,
+			);
+		}
+
 		const usage = extractUsage(completion.usage);
-		recordUsage(usage, usageContext, "structured", Date.now() - startedAt);
+		recordUsage(
+			usage,
+			resolved.model,
+			resolved.tier,
+			usageContext,
+			"structured",
+			Date.now() - startedAt,
+		);
 		const rawText = completion.choices[0]?.message?.content?.trim() || "";
-		return parseStructuredJson<T>(rawText, Boolean(isArraySchema));
+		return parseStructuredJson<T>(rawText, isArraySchema);
 	}
 }
 

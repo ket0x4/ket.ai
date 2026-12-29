@@ -1,5 +1,17 @@
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
+export interface McpServerConfig {
+	name: string;
+	enabled?: boolean;
+	transport?: "stdio" | "http";
+	command?: string;
+	args?: string[];
+	env?: Record<string, string>;
+	url?: string;
+	headers?: Record<string, string>;
+	timeout_ms?: number;
+}
+
 export interface FieldMeta<T> {
 	/** Key used in config.json. */
 	json: string;
@@ -20,11 +32,16 @@ interface StringFieldOptions {
 	default?: string;
 	updatable?: boolean;
 	exposed?: boolean;
+	allowEmpty?: boolean;
 }
 
 function stringField(options: StringFieldOptions): FieldMeta<string> {
-	const read = (raw: unknown): string | undefined =>
-		typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+	const read = (raw: unknown): string | undefined => {
+		if (typeof raw !== "string") return undefined;
+		const trimmed = raw.trim();
+		if (trimmed.length > 0) return trimmed;
+		return options.allowEmpty ? "" : undefined;
+	};
 
 	return {
 		json: options.json,
@@ -90,6 +107,72 @@ interface BooleanFieldOptions {
 	exposed?: boolean;
 }
 
+function toStringRecord(raw: unknown): Record<string, string> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	return Object.fromEntries(
+		Object.entries(raw as Record<string, unknown>).map(([k, v]) => [
+			k,
+			String(v),
+		]),
+	);
+}
+
+function readOptionalNonEmptyString(raw: unknown): string | undefined {
+	return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+function parseMcpServerEntry(entry: unknown): McpServerConfig | null {
+	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+	const rec = entry as Record<string, unknown>;
+	const name = readOptionalNonEmptyString(rec.name);
+	const command = readOptionalNonEmptyString(rec.command);
+	const url = readOptionalNonEmptyString(rec.url);
+	if (!name || (!command && !url)) return null;
+
+	const transport =
+		rec.transport === "http" || rec.transport === "stdio"
+			? rec.transport
+			: url && !command
+				? "http"
+				: "stdio";
+	const timeoutMs =
+		typeof rec.timeout_ms === "number" &&
+		Number.isFinite(rec.timeout_ms) &&
+		rec.timeout_ms > 0
+			? Math.floor(rec.timeout_ms)
+			: undefined;
+
+	return {
+		name,
+		enabled: typeof rec.enabled === "boolean" ? rec.enabled : true,
+		transport,
+		command,
+		args: Array.isArray(rec.args) ? rec.args.map((a) => String(a)) : undefined,
+		env: toStringRecord(rec.env),
+		url,
+		headers: toStringRecord(rec.headers),
+		timeout_ms: timeoutMs,
+	};
+}
+
+function mcpServerListField(options: {
+	json: string;
+}): FieldMeta<McpServerConfig[]> {
+	return {
+		json: options.json,
+		default: [],
+		coerce: (raw) => {
+			if (!Array.isArray(raw)) return undefined;
+			const out: McpServerConfig[] = [];
+			for (const entry of raw) {
+				const parsed = parseMcpServerEntry(entry);
+				if (parsed) out.push(parsed);
+			}
+			return out;
+		},
+	};
+}
+
 function booleanField(options: BooleanFieldOptions): FieldMeta<boolean> {
 	return {
 		json: options.json,
@@ -141,6 +224,20 @@ export const configSchema = {
 		json: "openai_model",
 		updatable: true,
 		exposed: true,
+	}),
+	OPENAI_FAST_MODEL: stringField({
+		json: "openai_fast_model",
+		default: "",
+		updatable: true,
+		exposed: true,
+		allowEmpty: true,
+	}),
+	OPENAI_VISION_MODEL: stringField({
+		json: "openai_vision_model",
+		default: "",
+		updatable: true,
+		exposed: true,
+		allowEmpty: true,
 	}),
 	OPENAI_EMBEDDING_MODEL: stringField({
 		json: "openai_embedding_model",
@@ -196,6 +293,19 @@ export const configSchema = {
 		updatable: true,
 		exposed: true,
 	}),
+	ENABLE_WEB_SEARCH: booleanField({
+		json: "enable_web_search",
+		default: true,
+		updatable: true,
+		exposed: true,
+	}),
+	SEARXNG_URL: stringField({
+		json: "searxng_url",
+		default: "http://ket-searxng:8080",
+		updatable: true,
+		exposed: true,
+	}),
+	MCP_SERVERS: mcpServerListField({ json: "mcp_servers" }),
 	SANDBOX_URL: stringField({
 		json: "sandbox_url",
 		updatable: true,
@@ -204,6 +314,10 @@ export const configSchema = {
 	SANDBOX_WORKSPACE_DIR: stringField({
 		json: "sandbox_workspace_dir",
 		default: "/tmp/sandboxes",
+	}),
+	SANDBOX_AUTH_TOKEN: stringField({
+		json: "sandbox_auth_token",
+		default: "",
 	}),
 	SANDBOX_TIMEOUT_MS: numberField({
 		json: "sandbox_timeout_ms",

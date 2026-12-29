@@ -67,7 +67,10 @@ async function auditBatch(
 		{ chatId, callType: "memory" },
 	);
 
-	const validDeleteIds = (decision?.deleteIds ?? []).filter(
+	const rawDeleteIds = Array.isArray(decision?.deleteIds)
+		? decision.deleteIds
+		: [];
+	const validDeleteIds = rawDeleteIds.filter(
 		(id): id is number => typeof id === "number" && allowedIds.has(id),
 	);
 	if (validDeleteIds.length === 0) return 0;

@@ -21,10 +21,19 @@ export interface RetrievedMemory {
 	userId?: number | null;
 }
 
+export interface AgenticMemoryHit {
+	id: number;
+	text: string;
+	category: MemoryCategory;
+	userId: number | null;
+	createdAt: number;
+}
+
 interface QueryMemoriesOptions {
 	activeTopic?: string;
 	history?: MessageRow[];
 	senderUserId?: number;
+	mentionedUserIds?: number[];
 	topK?: number;
 	threshold?: number;
 }
@@ -175,6 +184,7 @@ function scoreCandidates(
 function selectCandidates(
 	scored: ScoredCandidate[],
 	senderUserId: number | undefined,
+	mentionedUserIds: number[] | undefined,
 	topK: number,
 ): { retrieved: RetrievedMemory[]; selectedIds: number[] } {
 	const selectedIds = new Set<number>();
@@ -186,16 +196,25 @@ function selectCandidates(
 		retrieved.push({ text: item.memory.text, userId: item.memory.userId });
 	};
 
+	const priorityUsers = new Set<number>();
 	if (typeof senderUserId === "number" && senderUserId > 0) {
+		priorityUsers.add(senderUserId);
+	}
+	for (const uid of mentionedUserIds ?? []) {
+		if (uid > 0) priorityUsers.add(uid);
+	}
+
+	if (priorityUsers.size > 0) {
 		const personal = scored.filter(
 			(item) =>
-				item.memory.userId === senderUserId &&
+				typeof item.memory.userId === "number" &&
+				priorityUsers.has(item.memory.userId) &&
 				((item.memory.category === "PROFILE" &&
 					(item.passedThreshold ||
 						item.cosSim >= PERSONAL_MEMORY_MIN_SIMILARITY)) ||
 					(item.memory.category === "DYNAMIC" && item.passedThreshold)),
 		);
-		for (const item of personal.slice(0, PERSONAL_MEMORY_LIMIT)) {
+		for (const item of personal.slice(0, PERSONAL_MEMORY_LIMIT + 1)) {
 			add(item);
 		}
 	}
@@ -259,6 +278,7 @@ async function queryMemories(
 	const { retrieved, selectedIds } = selectCandidates(
 		scored,
 		options.senderUserId,
+		options.mentionedUserIds,
 		topK,
 	);
 	if (selectedIds.length > 0) {
@@ -268,6 +288,83 @@ async function queryMemories(
 		);
 	}
 	return retrieved;
+}
+
+/**
+ * Active agentic memory search (invoked by `search_memory` tool): bypasses
+ * trivial-query filtering, uses a slightly broader recall threshold, and
+ * supports optional person & category filters.
+ */
+export async function searchMemoriesAgentic(
+	chatId: string,
+	query: string,
+	options?: {
+		filterUserId?: number;
+		filterCategory?: MemoryCategory;
+		topK?: number;
+	},
+): Promise<AgenticMemoryHit[]> {
+	const cleanQuery = query.trim();
+	if (!cleanQuery) return [];
+
+	const queryEmbedding = await generateEmbedding(cleanQuery);
+	const normQuery =
+		queryEmbedding.length > 0 ? normalizeVector(queryEmbedding) : null;
+	const denseRanks = collectDenseRanks(
+		chatId,
+		options?.filterUserId,
+		normQuery,
+	);
+	const ftsRanks = collectFtsRanks(chatId, options?.filterUserId, cleanQuery);
+
+	const candidateIds = new Set<number>([
+		...denseRanks.keys(),
+		...ftsRanks.keys(),
+	]);
+	if (candidateIds.size === 0) return [];
+
+	const candidates = Repository.getMemoriesByIds([...candidateIds]);
+	const now = Math.floor(Date.now() / 1000);
+	const scored = scoreCandidates(
+		candidates,
+		chatId,
+		denseRanks,
+		ftsRanks,
+		normQuery !== null && denseRanks.size > 0,
+		0.42,
+		now,
+	);
+
+	const limit = Math.min(15, Math.max(1, options?.topK ?? 8));
+	const filtered = scored.filter((item) => {
+		if (!item.passedThreshold) return false;
+		if (
+			typeof options?.filterUserId === "number" &&
+			item.memory.userId !== options.filterUserId
+		) {
+			return false;
+		}
+		if (
+			options?.filterCategory &&
+			item.memory.category !== options.filterCategory
+		) {
+			return false;
+		}
+		return true;
+	});
+
+	const selected = filtered.slice(0, limit).map((item) => item.memory);
+	if (selected.length > 0) {
+		Repository.recordMemoryAccess(selected.map((m) => m.id));
+	}
+
+	return selected.map((m) => ({
+		id: m.id,
+		text: m.text,
+		category: m.category,
+		userId: m.userId,
+		createdAt: m.createdAt,
+	}));
 }
 
 export async function getRelevantMemories(

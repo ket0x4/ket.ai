@@ -127,6 +127,36 @@ const ModelSettingsTab: FC<SectionProps> = ({ settings, onPatch }) => (
 
 		<div className="space-y-1.5">
 			<label
+				htmlFor="input-fast-model-sys"
+				className="text-xs text-muted-foreground"
+			>
+				Fast / utility model (optional)
+			</label>
+			<Input
+				id="input-fast-model-sys"
+				placeholder="Falls back to chat model"
+				value={settings.openai_fast_model ?? ""}
+				onChange={(e) => onPatch({ openai_fast_model: e.target.value })}
+			/>
+		</div>
+
+		<div className="space-y-1.5">
+			<label
+				htmlFor="input-vision-model-sys"
+				className="text-xs text-muted-foreground"
+			>
+				Vision model (optional)
+			</label>
+			<Input
+				id="input-vision-model-sys"
+				placeholder="Falls back to chat model"
+				value={settings.openai_vision_model ?? ""}
+				onChange={(e) => onPatch({ openai_vision_model: e.target.value })}
+			/>
+		</div>
+
+		<div className="space-y-1.5">
+			<label
 				htmlFor="input-openai-baseurl-sys"
 				className="text-xs text-muted-foreground"
 			>
@@ -261,6 +291,12 @@ const SandboxSettingsTab: FC<SectionProps> = ({ settings, onPatch }) => (
 				checked={settings.enable_fetch_url ?? true}
 				onCheckedChange={(val) => onPatch({ enable_fetch_url: val })}
 			/>
+			<ToggleRow
+				id="toggle-web-search"
+				title="Web search (SearXNG)"
+				checked={settings.enable_web_search ?? true}
+				onCheckedChange={(val) => onPatch({ enable_web_search: val })}
+			/>
 		</div>
 
 		<div className="grid grid-cols-1 gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
@@ -294,6 +330,21 @@ const SandboxSettingsTab: FC<SectionProps> = ({ settings, onPatch }) => (
 					placeholder="http://ket-sandbox:8080"
 					value={settings.sandbox_url ?? ""}
 					onChange={(e) => onPatch({ sandbox_url: e.target.value })}
+				/>
+			</div>
+
+			<div className="space-y-1.5 sm:col-span-2">
+				<label
+					htmlFor="input-searxng-url-sys"
+					className="text-xs text-muted-foreground"
+				>
+					SearXNG URL
+				</label>
+				<Input
+					id="input-searxng-url-sys"
+					placeholder="http://ket-searxng:8080"
+					value={settings.searxng_url ?? ""}
+					onChange={(e) => onPatch({ searxng_url: e.target.value })}
 				/>
 			</div>
 		</div>

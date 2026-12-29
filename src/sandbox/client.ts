@@ -59,13 +59,29 @@ function getUrl(endpoint: string): string {
 	return `${CONFIG.SANDBOX_URL.replace(/\/+$/, "")}${endpoint}`;
 }
 
+function buildAuthHeaders(accept?: string): Record<string, string> {
+	const headers: Record<string, string> = {
+		"Content-Type": "application/json",
+	};
+	if (accept) headers.Accept = accept;
+	const token = (
+		process.env.SANDBOX_AUTH_TOKEN ||
+		CONFIG.SANDBOX_AUTH_TOKEN ||
+		""
+	).trim();
+	if (token) {
+		headers["X-Sandbox-Token"] = token;
+	}
+	return headers;
+}
+
 function cancelRemoteExecution(executionId: string, reason: string): void {
 	log.warn(`Cancelling remote sandbox execution '${executionId}' (${reason}).`);
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 3_000);
 	fetch(getUrl("/execute/cancel"), {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: buildAuthHeaders(),
 		body: JSON.stringify({ executionId }),
 		signal: controller.signal,
 	})
@@ -76,6 +92,26 @@ function cancelRemoteExecution(executionId: string, reason: string): void {
 			);
 		})
 		.finally(() => clearTimeout(timer));
+}
+
+async function resetRemoteKernel(sessionId: string): Promise<void> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 3_000);
+	try {
+		await fetch(getUrl("/kernel/reset"), {
+			method: "POST",
+			headers: buildAuthHeaders(),
+			body: JSON.stringify({ sessionId }),
+			signal: controller.signal,
+		});
+	} catch (err) {
+		log.debug(
+			`Remote kernel reset failed for session '${sessionId}':`,
+			err instanceof Error ? err.message : String(err),
+		);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 async function fetchSandbox(
@@ -120,10 +156,7 @@ async function fetchSandbox(
 		externalSignal?.removeEventListener("abort", onExternalAbort);
 	};
 
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
-	if (accept) headers.Accept = accept;
+	const headers = buildAuthHeaders(accept);
 
 	const signal = externalSignal
 		? AbortSignal.any([controller.signal, externalSignal])
@@ -223,6 +256,7 @@ export const sandboxClient = {
 		callbacks: SandboxExecuteCallbacks = {},
 		signal?: AbortSignal,
 	) => executeStream(request, callbacks, signal),
+	resetKernel: (sessionId: string) => resetRemoteKernel(sessionId),
 };
 
 export function isSandboxConnectionError(error: unknown): boolean {

@@ -10,14 +10,40 @@ services:
       - "3003:3003"
     environment:
       - TZ=Europe/Istanbul
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-}
     volumes:
       - ./config.json:/app/config.json:rw
       - ./system.txt:/app/system.txt:ro
       - ./data:/app/data:rw
       - ./logs:/app/logs:rw
       - sandbox-workspaces:/tmp/sandboxes:rw
+    networks:
+      - default
+      - sandbox-net
     depends_on:
       - ket-sandbox
+      - ket-searxng
+
+  ket-searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: ket-searxng
+    restart: unless-stopped
+    stop_grace_period: 10s
+    environment:
+      - TZ=Europe/Istanbul
+      - SEARXNG_BASE_URL=http://ket-searxng:8080/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:-ket-ai-internal-searxng-secret}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-cache:/var/cache/searxng:rw
+    networks:
+      - sandbox-net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+          pids: 100
 
   ket-sandbox:
     build:
@@ -31,23 +57,29 @@ services:
     environment:
       - TZ=Europe/Istanbul
       - SANDBOX_PORT=8080
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-}
     volumes:
       - sandbox-pip-cache:/home/sandboxuser/.cache/pip:rw
       - sandbox-bun-cache:/home/sandboxuser/.bun/install/cache:rw
       - sandbox-workspaces:/tmp/sandboxes:rw
+    networks:
+      - sandbox-net
     deploy:
       resources:
         limits:
           cpus: "1.5"
-          memory: 1536M
-          pids: 150
+          memory: 2048M
+          pids: 256
 
 volumes:
   sandbox-pip-cache:
   sandbox-bun-cache:
   sandbox-workspaces:
+  searxng-cache:
 
 networks:
   default:
     name: agalar-network
     external: true
+  sandbox-net:
+    driver: bridge

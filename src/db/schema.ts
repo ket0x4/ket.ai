@@ -61,6 +61,7 @@ export function createSchema(db: Database): void {
       document_file_id TEXT,
       document_file_name TEXT,
       document_mime_type TEXT,
+      search_text TEXT NOT NULL DEFAULT '',
       is_bot_reply INTEGER DEFAULT 0,
       sent_at INTEGER NOT NULL,
       FOREIGN KEY(chat_id) REFERENCES chats(chat_id) ON DELETE CASCADE,
@@ -69,10 +70,92 @@ export function createSchema(db: Database): void {
     ) STRICT;
   `);
 
+	const msgCols = new Set(
+		(
+			db.prepare("PRAGMA table_info(messages)").all() as Array<{
+				name: string;
+			}>
+		).map((c) => c.name),
+	);
+	if (!msgCols.has("search_text")) {
+		db.run(
+			"ALTER TABLE messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''",
+		);
+	}
+
 	db.run(`
     CREATE INDEX IF NOT EXISTS idx_messages_chat_id_sent_at_id
     ON messages(chat_id, sent_at DESC, id DESC);
   `);
+
+	const msgFtsExists =
+		(
+			db
+				.prepare(
+					"SELECT 1 as ok FROM sqlite_master WHERE type='table' AND name='messages_fts'",
+				)
+				.get() as { ok: number } | null
+		)?.ok === 1;
+	let needsMsgFtsRebuild = !msgFtsExists;
+
+	db.run(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+      text,
+      search_text,
+      content='messages',
+      content_rowid='id',
+      tokenize='unicode61 remove_diacritics 2'
+    );
+  `);
+
+	db.run("DROP TRIGGER IF EXISTS trg_messages_ai;");
+	db.run("DROP TRIGGER IF EXISTS trg_messages_ad;");
+	db.run("DROP TRIGGER IF EXISTS trg_messages_au;");
+
+	// Backfill search_text BEFORE creating triggers so external-content FTS5
+	// never tries to delete unindexed rows during migration.
+	const unindexedMsgs = db
+		.prepare(
+			"SELECT id, text FROM messages WHERE search_text = '' AND text IS NOT NULL AND text != ''",
+		)
+		.all() as Array<{ id: number; text: string }>;
+	if (unindexedMsgs.length > 0) {
+		const updateMsgSearch = db.prepare(
+			"UPDATE messages SET search_text = ? WHERE id = ?",
+		);
+		const backfillMsgsTx = db.transaction(() => {
+			for (const row of unindexedMsgs) {
+				updateMsgSearch.run(foldTurkishText(row.text), row.id);
+			}
+		});
+		backfillMsgsTx();
+		needsMsgFtsRebuild = true;
+	}
+
+	db.run(`
+    CREATE TRIGGER trg_messages_ai AFTER INSERT ON messages BEGIN
+      INSERT INTO messages_fts(rowid, text, search_text)
+      VALUES (new.id, COALESCE(new.text, ''), new.search_text);
+    END;
+  `);
+	db.run(`
+    CREATE TRIGGER trg_messages_ad AFTER DELETE ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, text, search_text)
+      VALUES('delete', old.id, COALESCE(old.text, ''), old.search_text);
+    END;
+  `);
+	db.run(`
+    CREATE TRIGGER trg_messages_au AFTER UPDATE ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, text, search_text)
+      VALUES('delete', old.id, COALESCE(old.text, ''), old.search_text);
+      INSERT INTO messages_fts(rowid, text, search_text)
+      VALUES (new.id, COALESCE(new.text, ''), new.search_text);
+    END;
+  `);
+
+	if (needsMsgFtsRebuild) {
+		db.run("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
+	}
 
 	db.run(`
     CREATE TABLE IF NOT EXISTS memories (
