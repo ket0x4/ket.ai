@@ -1,6 +1,11 @@
 import { toFile } from "openai";
 import { CONFIG } from "../../config/index";
 import logger from "../../utils/logger";
+import {
+	currentModelSupportsVision,
+	isVisionUnsupportedError,
+	markCurrentModelNoVision,
+} from "../llm/capabilities";
 import { getOpenAiClient } from "../llm/client";
 import { rateLimiters, runApiCall } from "../llm/middleware";
 import { openAiProvider } from "../llm/openAiProvider";
@@ -58,6 +63,9 @@ export async function describeImage(
 	mimeType: string = "image/jpeg",
 	userCaption?: string,
 ): Promise<string> {
+	if (!currentModelSupportsVision()) {
+		return "";
+	}
 	try {
 		const prompt = `Summarize what is shown in this image in 1-2 concise, factual sentences for group chat history.
 Describe what/who is shown (objects, scene, activities, persons) and any notable visible text, signs, labels, numbers, or titles.
@@ -74,8 +82,17 @@ Do not comment, interpret, or make assumptions; provide only factual content. Re
 			],
 			{ maxTokens: 1024 },
 		);
+		// If the model failed vision inside openAiProvider and fell back to text-only,
+		// do not save a hallucinated description into history.
+		if (!currentModelSupportsVision()) {
+			return "";
+		}
 		return res.text;
 	} catch (error) {
+		if (isVisionUnsupportedError(error)) {
+			markCurrentModelNoVision();
+			return "";
+		}
 		logger.error("[MediaPerception] Error during image description:", error);
 		return "";
 	}

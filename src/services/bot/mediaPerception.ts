@@ -8,6 +8,7 @@ import {
 	isDownloadError,
 } from "../../utils/mediaDownloader";
 import { jobManager } from "../jobs";
+import { currentModelSupportsVision } from "../llm/capabilities";
 import { checkAndRunBackgroundMemoryExtraction } from "../memory/memoryWorker";
 import { describeImage, transcribeAudio } from "../perception/mediaPerception";
 
@@ -178,7 +179,7 @@ export function triggerBackgroundMediaPerception(
 				mediaInfo.voiceMimeType,
 			);
 		});
-	} else if (mediaInfo.photoFileId) {
+	} else if (mediaInfo.photoFileId && currentModelSupportsVision()) {
 		const photoFileId = mediaInfo.photoFileId;
 		jobManager.enqueue(`media:photo:${chatIdStr}:${messageId}`, async () => {
 			await processBackgroundPhoto(

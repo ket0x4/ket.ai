@@ -4,6 +4,11 @@ import type { FunctionDeclaration } from "../../agent/types";
 import { CONFIG } from "../../config";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
+import {
+	currentModelSupportsVision,
+	isVisionUnsupportedError,
+	markCurrentModelNoVision,
+} from "./capabilities";
 import { getOpenAiClient } from "./client";
 import { runApiCall } from "./middleware";
 import { normalizeSchemaSafely, parseStructuredJson } from "./structuredJson";
@@ -91,8 +96,19 @@ function convertTools(
 
 function convertOpenAiUserMessage(
 	msg: ChatMessage,
+	allowVision: boolean,
 ): OpenAI.Chat.Completions.ChatCompletionUserMessageParam {
 	if (msg.media) {
+		const isImage = msg.media.mimeType.toLowerCase().startsWith("image/");
+		if (isImage && !allowVision) {
+			const baseText = msg.content || "";
+			return {
+				role: "user",
+				content: baseText
+					? `${baseText}\n[Image attached, but current model does not support vision.]`
+					: "[Image attached, but current model does not support vision.]",
+			};
+		}
 		return {
 			role: "user",
 			content: [
@@ -135,6 +151,7 @@ function convertSingleMessage(
 	msg: ChatMessage,
 	hasSystemInstruction: boolean,
 	msgIndex: number,
+	allowVision: boolean,
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam | null {
 	switch (msg.role) {
 		case "system":
@@ -142,7 +159,7 @@ function convertSingleMessage(
 				? null
 				: { role: "system", content: msg.content || "" };
 		case "user":
-			return convertOpenAiUserMessage(msg);
+			return convertOpenAiUserMessage(msg, allowVision);
 		case "assistant":
 			return convertOpenAiAssistantMessage(msg, msgIndex);
 		case "tool":
@@ -194,6 +211,7 @@ function appendOrMergeMessage(
 function convertMessages(
 	messages: ChatMessage[],
 	systemInstruction?: string,
+	allowVision = true,
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
 	const out: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
 
@@ -205,7 +223,7 @@ function convertMessages(
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i];
 		if (!msg) continue;
-		const converted = convertSingleMessage(msg, hasSystem, i);
+		const converted = convertSingleMessage(msg, hasSystem, i, allowVision);
 		if (converted) {
 			appendOrMergeMessage(out, converted);
 		}
@@ -217,10 +235,15 @@ function convertMessages(
 function buildChatParams(
 	messages: ChatMessage[],
 	options?: LlmChatOptions,
+	allowVision = currentModelSupportsVision(),
 ): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
 	prompt_cache_key?: string;
 } {
-	const openAiMessages = convertMessages(messages, options?.systemInstruction);
+	const openAiMessages = convertMessages(
+		messages,
+		options?.systemInstruction,
+		allowVision,
+	);
 	const tools = convertTools(options?.tools);
 	const safeMaxTokens = Math.min(
 		options?.maxTokens && options.maxTokens > 0 ? options.maxTokens : 2048,
@@ -256,17 +279,48 @@ class OpenAiProvider implements LlmProvider {
 		options?: LlmChatOptions,
 	): Promise<LlmChatResult> {
 		const client = getOpenAiClient();
-		const params = buildChatParams(messages, options);
-
-		const completion = await runApiCall(
-			() => client.chat.completions.create(params, { signal: options?.signal }),
-			{
-				retries: 3,
-				baseDelayMs: 500,
-				delayGrowth: "exponential",
-				logLabel: "OpenAI",
-			},
+		const hasImageInput = messages.some((m) =>
+			m.media?.mimeType.toLowerCase().startsWith("image/"),
 		);
+		const initialAllowVision = currentModelSupportsVision();
+		const params = buildChatParams(messages, options, initialAllowVision);
+
+		let completion: OpenAI.Chat.Completions.ChatCompletion;
+		try {
+			completion = await runApiCall(
+				() =>
+					client.chat.completions.create(params, { signal: options?.signal }),
+				{
+					retries: 3,
+					baseDelayMs: 500,
+					delayGrowth: "exponential",
+					logLabel: "OpenAI",
+				},
+			);
+		} catch (err) {
+			if (
+				hasImageInput &&
+				initialAllowVision &&
+				isVisionUnsupportedError(err)
+			) {
+				markCurrentModelNoVision();
+				const textOnlyParams = buildChatParams(messages, options, false);
+				completion = await runApiCall(
+					() =>
+						client.chat.completions.create(textOnlyParams, {
+							signal: options?.signal,
+						}),
+					{
+						retries: 3,
+						baseDelayMs: 500,
+						delayGrowth: "exponential",
+						logLabel: "OpenAI",
+					},
+				);
+			} else {
+				throw err;
+			}
+		}
 
 		const choice = completion.choices[0];
 		const text = choice?.message?.content?.trim() || "";
