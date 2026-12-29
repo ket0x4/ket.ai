@@ -159,6 +159,26 @@ export function createSchema(db: Database): void {
 	db.run("DROP TRIGGER IF EXISTS trg_memories_ad;");
 	db.run("DROP TRIGGER IF EXISTS trg_memories_au;");
 
+	// Backfill search_content BEFORE creating triggers so external-content FTS5
+	// never tries to delete unindexed rows during migration.
+	const unindexedRows = db
+		.prepare(
+			"SELECT id, content FROM memories WHERE search_content = '' AND content != ''",
+		)
+		.all() as Array<{ id: number; content: string }>;
+	if (unindexedRows.length > 0) {
+		const updateSearch = db.prepare(
+			"UPDATE memories SET search_content = ? WHERE id = ?",
+		);
+		const backfillTx = db.transaction(() => {
+			for (const row of unindexedRows) {
+				updateSearch.run(foldTurkishText(row.content), row.id);
+			}
+		});
+		backfillTx();
+		needsFtsRebuild = true;
+	}
+
 	db.run(`
     CREATE TRIGGER trg_memories_ai AFTER INSERT ON memories BEGIN
       INSERT INTO memories_fts(rowid, content, search_content)
@@ -180,24 +200,6 @@ export function createSchema(db: Database): void {
     END;
   `);
 
-	// Backfill search_content for existing rows with empty search_content
-	const unindexedRows = db
-		.prepare(
-			"SELECT id, content FROM memories WHERE search_content = '' AND content != ''",
-		)
-		.all() as Array<{ id: number; content: string }>;
-	if (unindexedRows.length > 0) {
-		const updateSearch = db.prepare(
-			"UPDATE memories SET search_content = ? WHERE id = ?",
-		);
-		const backfillTx = db.transaction(() => {
-			for (const row of unindexedRows) {
-				updateSearch.run(foldTurkishText(row.content), row.id);
-			}
-		});
-		backfillTx();
-		needsFtsRebuild = true;
-	}
 	if (needsFtsRebuild) {
 		db.run("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');");
 	}
