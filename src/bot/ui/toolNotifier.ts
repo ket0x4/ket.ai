@@ -96,6 +96,21 @@ function formatStreamPreview(accumulated: string): string | null {
 	return preview.length > 3900 ? `${preview.slice(0, 3900)}...` : preview;
 }
 
+const EDIT_THROTTLE_MS = 3500;
+const MIN_STREAM_DELTA_CHARS = 80;
+
+function extractRetryAfterMs(err: unknown): number | null {
+	const rec = err as {
+		error_code?: number;
+		parameters?: { retry_after?: number };
+	};
+	if (rec?.error_code === 429) {
+		const sec = rec.parameters?.retry_after;
+		return (typeof sec === "number" && sec > 0 ? sec + 1 : 10) * 1000;
+	}
+	return null;
+}
+
 export function createToolNotifier(
 	ctx: Context,
 	replyToMessageId?: number,
@@ -105,6 +120,8 @@ export function createToolNotifier(
 	let currentBaseStatus = "";
 	let currentStdout = "";
 	let lastEditTime = 0;
+	let lastRenderedLength = 0;
+	let rateLimitedUntil = 0;
 	let throttleTimer: ReturnType<typeof setTimeout> | null = null;
 	let latestRenderedText = "";
 	let isCleanedUp = false;
@@ -113,32 +130,50 @@ export function createToolNotifier(
 		if (isCleanedUp || !statusMessageId || !ctx.chat || !latestRenderedText) {
 			return;
 		}
+		if (Date.now() < rateLimitedUntil) return;
 		const textToSend = latestRenderedText;
 		lastEditTime = Date.now();
+		lastRenderedLength = textToSend.length;
 		try {
 			await ctx.api.editMessageText(ctx.chat.id, statusMessageId, textToSend);
 		} catch (e) {
-			logger.debug(`${logPrefix} Failed to edit status message:`, e);
+			const retryMs = extractRetryAfterMs(e);
+			if (retryMs !== null) {
+				rateLimitedUntil = Date.now() + retryMs;
+				logger.warn(
+					`${logPrefix} Telegram 429 on status edit; pausing edits for ${Math.round(retryMs / 1000)}s.`,
+				);
+			} else {
+				logger.debug(`${logPrefix} Failed to edit status message:`, e);
+			}
 		}
 	};
 
-	const queueUpdate = (newText: string) => {
-		if (isCleanedUp) return;
+	const queueUpdate = (newText: string, force = false) => {
+		if (isCleanedUp || Date.now() < rateLimitedUntil) return;
+		if (
+			!force &&
+			statusMessageId &&
+			Math.abs(newText.length - lastRenderedLength) < MIN_STREAM_DELTA_CHARS
+		) {
+			latestRenderedText = newText;
+			return;
+		}
 		latestRenderedText = newText;
 		const now = Date.now();
 		const elapsed = now - lastEditTime;
 
-		if (elapsed >= 1500) {
+		if (elapsed >= EDIT_THROTTLE_MS) {
 			if (throttleTimer) {
 				clearTimeout(throttleTimer);
 				throttleTimer = null;
 			}
-			flushEdit();
+			void flushEdit();
 		} else if (!throttleTimer) {
 			throttleTimer = setTimeout(() => {
 				throttleTimer = null;
-				flushEdit();
-			}, 1500 - elapsed);
+				void flushEdit();
+			}, EDIT_THROTTLE_MS - elapsed);
 		}
 	};
 
@@ -157,7 +192,7 @@ export function createToolNotifier(
 			logger.info(
 				`${logPrefix} Updating tool status notification: "${currentBaseStatus}"`,
 			);
-			queueUpdate(currentBaseStatus);
+			queueUpdate(currentBaseStatus, true);
 			return;
 		}
 

@@ -324,7 +324,15 @@ async function generateFinalSummary(
 	options: AgentLoopOptions,
 	charsPerToken?: number,
 ): Promise<string> {
-	const fitted = fitMessagesToContextWindow(messages, {
+	const summaryMessages: ChatMessage[] = [
+		...messages,
+		{
+			role: "user",
+			content:
+				"[Agent Notice] Tool execution budget is complete. Answer the user directly based on the tool results above. Do not write fake tool calls or tool links.",
+		},
+	];
+	const fitted = fitMessagesToContextWindow(summaryMessages, {
 		systemInstruction: config.systemInstruction,
 		tools: config.tools,
 		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,

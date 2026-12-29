@@ -361,7 +361,13 @@ class OpenAiProvider implements LlmProvider {
 		const client = getOpenAiClient();
 		const params = buildChatParams(messages, options);
 
-		if (options?.onTextDelta) {
+		// Stream only when tools are not active (or tool_choice is "none"):
+		// many OpenAI-compatible proxies/models mishandle streamed tool_calls,
+		// and streaming preambles before tool execution triggers Telegram 429s.
+		const canStream =
+			Boolean(options?.onTextDelta) &&
+			(!params.tools || params.tool_choice === "none");
+		if (canStream && options) {
 			try {
 				return await consumeChatStream(client, params, options);
 			} catch (err) {

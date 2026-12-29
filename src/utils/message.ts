@@ -322,6 +322,26 @@ interface SendOptions {
 	parse_mode?: ParseMode;
 }
 
+function getTelegramRetryAfterMs(err: unknown): number | null {
+	const rec = err as {
+		error_code?: number;
+		parameters?: { retry_after?: number };
+	};
+	if (rec?.error_code === 429) {
+		const sec = rec.parameters?.retry_after;
+		const clampedSec = Math.min(
+			typeof sec === "number" && sec > 0 ? sec + 1 : 5,
+			30,
+		);
+		return clampedSec * 1000;
+	}
+	return null;
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function tryEditStatusMessage(
 	ctx: Context,
 	chatId: number,
@@ -335,6 +355,26 @@ async function tryEditStatusMessage(
 		});
 		return true;
 	} catch (e) {
+		const retryMs = getTelegramRetryAfterMs(e);
+		if (retryMs !== null) {
+			logger.warn(
+				`[Message] Telegram 429 on editMessageText; waiting ${Math.round(retryMs / 1000)}s before retrying...`,
+			);
+			await sleep(retryMs);
+			try {
+				await ctx.api.editMessageText(chatId, messageId, chunk, {
+					parse_mode: parseMode,
+				});
+				return true;
+			} catch (retryErr) {
+				logger.warn(
+					"[Message] Retry editMessageText failed after 429:",
+					retryErr,
+				);
+				return false;
+			}
+		}
+
 		logger.warn(
 			"[Message] Failed to edit status message with parse_mode, trying plain text fallback:",
 			e,
@@ -370,6 +410,20 @@ async function sendChunkWithFallback(
 			reply_to_message_id: replyTo,
 		});
 	} catch (e) {
+		const retryMs = getTelegramRetryAfterMs(e);
+		if (retryMs !== null) {
+			logger.warn(
+				`[Message] Telegram 429 on sendMessage; waiting ${Math.round(retryMs / 1000)}s before retrying...`,
+			);
+			await sleep(retryMs);
+			await ctx.reply(chunk, {
+				...options,
+				parse_mode: parseMode,
+				reply_to_message_id: replyTo,
+			});
+			return;
+		}
+
 		if (parseMode) {
 			logger.warn(
 				`[Message] Failed to send message with parse_mode '${parseMode}'. Falling back to plain text reply:`,
