@@ -21,6 +21,8 @@ export interface BotSettingsUpdate {
 	sandbox_timeout_ms?: number;
 	max_agent_steps?: number;
 	max_context_tokens?: number;
+	enable_prompt_cache_key?: boolean;
+	daily_token_limit_per_chat?: number;
 	log_level?: LogLevel;
 }
 
@@ -36,6 +38,8 @@ export interface BotSettingsSnapshot {
 	enable_fetch_url: boolean;
 	max_agent_steps: number;
 	max_context_tokens: number;
+	enable_prompt_cache_key: boolean;
+	daily_token_limit_per_chat: number;
 	log_level: LogLevel;
 }
 

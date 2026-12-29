@@ -1,4 +1,5 @@
 import { chatMethods } from "./chats";
+import { jobStateMethods } from "./jobState";
 import { memoryMethods } from "./memories";
 import { messageMethods } from "./messages";
 import { personaMethods } from "./personas";
@@ -14,13 +15,15 @@ export const Repository: typeof userMethods &
 	typeof messageMethods &
 	typeof memoryMethods &
 	typeof personaMethods &
-	typeof tokenUsageMethods = {
+	typeof tokenUsageMethods &
+	typeof jobStateMethods = {
 	...userMethods,
 	...chatMethods,
 	...messageMethods,
 	...memoryMethods,
 	...personaMethods,
 	...tokenUsageMethods,
+	...jobStateMethods,
 };
 
 // Compile-time guard: the assembled object must expose every method that domain

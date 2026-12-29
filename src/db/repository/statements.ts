@@ -96,20 +96,23 @@ export const stmts = {
 	),
 
 	insertMemory: db.prepare(
-		"INSERT INTO memories (chat_id, content, embedding, created_at, updated_at, user_id, category, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO memories (chat_id, content, search_content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 	),
 	getMemories: db.prepare(
-		"SELECT id, content, embedding, created_at, updated_at, user_id, category, expires_at FROM memories WHERE chat_id = ? ORDER BY created_at ASC",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE chat_id = ? ORDER BY created_at ASC",
 	),
 	deleteMemoryById: db.prepare("DELETE FROM memories WHERE id = ?"),
+	deleteMemoryByIdForChat: db.prepare(
+		"DELETE FROM memories WHERE id = ? AND chat_id = ?",
+	),
 	getMemoryById: db.prepare(
-		"SELECT id, chat_id, content, embedding, created_at, updated_at, user_id, category, expires_at FROM memories WHERE id = ?",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE id = ?",
 	),
 	getUserMemberChatIds: db.prepare(
 		"SELECT DISTINCT chat_id FROM messages WHERE user_id = ?",
 	),
 	getUserMemories: db.prepare(
-		"SELECT id, chat_id, content, embedding, created_at, updated_at, user_id, category, expires_at FROM memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 5000",
+		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at FROM memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 5000",
 	),
 	getUserStats: db.prepare(
 		`SELECT 
@@ -133,13 +136,22 @@ export const stmts = {
 				END ASC,
 				created_at ASC 
 			LIMIT 1
-		)`,
+		) RETURNING id`,
 	),
 	searchMemoriesFTS: db.prepare(
 		`SELECT m.id, m.content AS text, bm25(memories_fts) as rank
      FROM memories_fts fts
      JOIN memories m ON m.id = fts.rowid
      WHERE memories_fts MATCH ? AND m.chat_id = ?
+     ORDER BY rank ASC
+     LIMIT ?`,
+	),
+	searchUserProfileMemoriesFTS: db.prepare(
+		`SELECT m.id, m.content AS text, bm25(memories_fts) as rank
+     FROM memories_fts fts
+     JOIN memories m ON m.id = fts.rowid
+     WHERE memories_fts MATCH ? AND m.user_id = ? AND m.category = 'PROFILE'
+       AND (m.expires_at IS NULL OR m.expires_at > ?)
      ORDER BY rank ASC
      LIMIT ?`,
 	),
@@ -168,10 +180,10 @@ export const stmts = {
 		`SELECT COUNT(*) as count FROM messages WHERE chat_id = ? AND sent_at >= ?`,
 	),
 	updateMemoryWithEmbedding: db.prepare(
-		"UPDATE memories SET content = ?, category = ?, embedding = ?, updated_at = ? WHERE id = ?",
+		"UPDATE memories SET content = ?, search_content = ?, category = ?, embedding = ?, embedding_model = ?, embedding_dim = ?, updated_at = ? WHERE id = ?",
 	),
 	updateMemoryWithoutEmbedding: db.prepare(
-		"UPDATE memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
+		"UPDATE memories SET content = ?, search_content = ?, category = ?, updated_at = ? WHERE id = ?",
 	),
 	updateMessageText: db.prepare(
 		"UPDATE messages SET text = ? WHERE chat_id = ? AND message_id = ?",

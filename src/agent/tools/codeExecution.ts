@@ -273,7 +273,6 @@ export const codeExecutionTool: AgentTool<
 	name: "execute_code",
 	description:
 		"Run Python, JS, TS, or Bash in the Linux sandbox (has internet, workspace files, data/media/scraping libs).",
-	category: "core",
 	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
@@ -342,7 +341,6 @@ export const bashExecutionTool: AgentTool<
 > = {
 	name: "execute_bash",
 	description: "Run a Bash command in the sandbox workspace.",
-	category: "core",
 	mutatesState: true,
 	parameters: {
 		type: "OBJECT",

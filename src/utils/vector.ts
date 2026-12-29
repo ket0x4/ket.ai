@@ -37,18 +37,3 @@ export function normalizeVector(vec: ArrayLike<number>): Float32Array {
 	const result = new Float32Array(vec);
 	return normalizeVectorInPlace(result);
 }
-
-/**
- * Dot product calculation between two vectors.
- */
-export function dotProduct(
-	vecA: ArrayLike<number>,
-	vecB: ArrayLike<number>,
-): number {
-	const len = Math.min(vecA.length, vecB.length);
-	let sum = 0;
-	for (let i = 0; i < len; i++) {
-		sum += vecA[i] * vecB[i];
-	}
-	return sum;
-}

@@ -42,8 +42,11 @@ export type MemoryCategory = "PROFILE" | "DYNAMIC" | "TEMPORARY";
 
 export interface MemoryItem {
 	id: number;
+	chatId?: string;
 	text: string;
 	embedding: Float32Array;
+	embeddingModel?: string | null;
+	embeddingDim?: number | null;
 	createdAt: number;
 	updatedAt: number;
 	userId: number | null;
@@ -56,6 +59,8 @@ export interface MemoryRow {
 	chat_id: string;
 	content: string;
 	embedding: Uint8Array | null;
+	embedding_model?: string | null;
+	embedding_dim?: number | null;
 	created_at: number;
 	updated_at: number;
 	user_id: number | null;

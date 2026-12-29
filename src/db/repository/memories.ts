@@ -1,10 +1,14 @@
+import { CONFIG } from "../../config";
 import logger from "../../utils/logger";
+import { foldTurkishText } from "../../utils/text";
 import { db } from "../index";
 import {
-	invalidateMemoryCaches,
-	readThroughChatMemories,
-	readThroughUserMemories,
-} from "./cache";
+	deleteVecRows,
+	knnSearchChat,
+	knnSearchUserProfiles,
+	upsertVecRow,
+	type VecKnnHit,
+} from "../vec";
 import { stmts } from "./statements";
 import type {
 	MemoryCategory,
@@ -16,11 +20,62 @@ import { optedOutUserIds } from "./users";
 
 const MAX_MEMORIES_PER_CHAT = 10_000;
 
-/**
- * Decodes a stored embedding BLOB into an owned Float32Array. An owned copy is
- * required because the cache keeps these vectors alive across queries, so they
- * must not alias a SQLite-provided buffer that could be reused.
- */
+const FTS_STOPWORDS = new Set([
+	// Turkish common stopwords / particles
+	"ve",
+	"veya",
+	"ile",
+	"da",
+	"de",
+	"ki",
+	"mi",
+	"mu",
+	"bu",
+	"su",
+	"bir",
+	"ne",
+	"ya",
+	"ama",
+	"fakat",
+	"icin",
+	"gibi",
+	"daha",
+	"cok",
+	"en",
+	"her",
+	"ben",
+	"sen",
+	"biz",
+	"siz",
+	"var",
+	"yok",
+	"degil",
+	"olan",
+	"olarak",
+	// English common stopwords
+	"the",
+	"and",
+	"for",
+	"that",
+	"this",
+	"with",
+	"from",
+	"are",
+	"was",
+	"were",
+	"have",
+	"has",
+	"had",
+	"not",
+	"but",
+	"you",
+	"your",
+	"what",
+	"how",
+	"who",
+	"why",
+]);
+
 function decodeEmbedding(bytes: Uint8Array): Float32Array {
 	if (bytes.byteLength === 0) return new Float32Array(0);
 	if (bytes.byteOffset % 4 === 0) {
@@ -35,21 +90,26 @@ function decodeEmbedding(bytes: Uint8Array): Float32Array {
 	);
 }
 
-function encodeEmbedding(embedding: number[] | Float32Array): Buffer {
-	const floats =
-		embedding instanceof Float32Array
-			? new Float32Array(embedding)
-			: new Float32Array(embedding);
+function toFloat32Array(embedding: number[] | Float32Array): Float32Array {
+	return embedding instanceof Float32Array
+		? new Float32Array(embedding)
+		: new Float32Array(embedding);
+}
+
+function encodeEmbedding(floats: Float32Array): Buffer {
 	return Buffer.from(floats.buffer, floats.byteOffset, floats.byteLength);
 }
 
 function rowToMemoryItem(row: MemoryRow): MemoryItem {
 	return {
 		id: row.id,
+		chatId: row.chat_id,
 		text: row.content,
 		embedding: row.embedding
 			? decodeEmbedding(row.embedding)
 			: new Float32Array(0),
+		embeddingModel: row.embedding_model ?? null,
+		embeddingDim: row.embedding_dim ?? null,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
 		userId: row.user_id,
@@ -60,8 +120,7 @@ function rowToMemoryItem(row: MemoryRow): MemoryItem {
 
 export const memoryMethods = {
 	/**
-	 * Adds a memory fact. Enforces the per-chat limit by removing the oldest
-	 * lowest-priority fact when the limit is reached.
+	 * Adds a memory fact and syncs its vector into `memories_vec`.
 	 */
 	addMemory(
 		this: RepositorySelf,
@@ -72,15 +131,21 @@ export const memoryMethods = {
 			userId?: number | null;
 			category?: MemoryCategory;
 			ttlDays?: number | null;
+			embeddingModel?: string;
 		},
-	): void {
+	): number {
 		this.createChat(chatId, "");
 
 		const countResult = stmts.getMemoryCount.get(chatId) as {
 			count: number;
 		} | null;
 		if ((countResult?.count || 0) >= MAX_MEMORIES_PER_CHAT) {
-			stmts.deleteOldestMemory.run(chatId);
+			const deleted = stmts.deleteOldestMemory.get(chatId) as {
+				id: number;
+			} | null;
+			if (deleted?.id) {
+				deleteVecRows(db, [deleted.id]);
+			}
 			logger.info(
 				`[Memory] Limit ${MAX_MEMORIES_PER_CHAT} reached for chat ${chatId}; oldest memory removed.`,
 			);
@@ -93,32 +158,77 @@ export const memoryMethods = {
 			typeof options?.ttlDays === "number" && options.ttlDays !== 0
 				? now + options.ttlDays * 86400
 				: null;
+		const floats = toFloat32Array(embedding);
+		const embeddingModel =
+			options?.embeddingModel || CONFIG.OPENAI_EMBEDDING_MODEL;
+		const embeddingDim = floats.length > 0 ? floats.length : null;
+		const searchContent = foldTurkishText(content);
 
-		stmts.insertMemory.run(
+		const inserted = stmts.insertMemory.get(
 			chatId,
 			content,
-			encodeEmbedding(embedding),
+			searchContent,
+			encodeEmbedding(floats),
+			embeddingModel,
+			embeddingDim,
 			now,
 			now,
 			userId,
 			category,
 			expiresAt,
-		);
-		invalidateMemoryCaches();
+		) as { id: number };
+
+		if (floats.length > 0) {
+			upsertVecRow(
+				db,
+				inserted.id,
+				chatId,
+				userId,
+				category,
+				floats,
+				embeddingModel,
+			);
+		}
+		return inserted.id;
+	},
+
+	/**
+	 * Checks for an exact case-insensitive duplicate in a chat without loading
+	 * any embeddings into RAM.
+	 */
+	hasExactMemory(chatId: string, content: string): boolean {
+		const normalized = content.trim().toLowerCase();
+		if (!normalized) return false;
+		const row = db
+			.prepare(
+				"SELECT 1 as ok FROM memories WHERE chat_id = ? AND lower(trim(content)) = ? LIMIT 1",
+			)
+			.get(chatId, normalized) as { ok: number } | null;
+		return Boolean(row?.ok);
 	},
 
 	/**
 	 * Retrieves all memory facts for a chat, excluding opted-out users.
 	 */
 	getMemories(this: RepositorySelf, chatId: string): MemoryItem[] {
-		return readThroughChatMemories(chatId, () => {
-			const rows = stmts.getMemories.all(chatId) as MemoryRow[];
-			const parsed = rows.map(rowToMemoryItem);
-			if (optedOutUserIds.size === 0) return parsed;
-			return parsed.filter(
-				(memory) => !memory.userId || !this.isUserOptedOut(memory.userId),
-			);
-		});
+		const rows = stmts.getMemories.all(chatId) as MemoryRow[];
+		const parsed = rows.map(rowToMemoryItem);
+		if (optedOutUserIds.size === 0) return parsed;
+		return parsed.filter(
+			(memory) => !memory.userId || !this.isUserOptedOut(memory.userId),
+		);
+	},
+
+	getMemoriesByIds(ids: number[]): MemoryItem[] {
+		if (ids.length === 0) return [];
+		const placeholders = ids.map(() => "?").join(",");
+		const rows = db
+			.prepare(
+				`SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at
+				 FROM memories WHERE id IN (${placeholders})`,
+			)
+			.all(...ids) as MemoryRow[];
+		return rows.map(rowToMemoryItem);
 	},
 
 	/**
@@ -133,7 +243,10 @@ export const memoryMethods = {
 		) as Array<{ id: number }>;
 
 		if (rows.length > 0) {
-			invalidateMemoryCaches();
+			deleteVecRows(
+				db,
+				rows.map((r) => r.id),
+			);
 			logger.info(
 				`[Memory] Pruned ${rows.length} expired memories${chatId ? ` for chat ${chatId}` : ""}.`,
 			);
@@ -142,17 +255,21 @@ export const memoryMethods = {
 	},
 
 	/**
-	 * Sanitizes a search query into safe FTS5 MATCH format with prefix tokens.
+	 * Sanitizes a search query into Turkish-folded FTS5 MATCH format, filtering
+	 * stopwords and 1-char noise tokens.
 	 */
 	sanitizeFtsQuery(query: string): string {
 		if (!query) return "";
-		const tokens = query
-			.replace(/[^\p{L}\p{N}\s_]/gu, " ")
+		const folded = foldTurkishText(query);
+		const rawTokens = folded
+			.replace(/[^a-z0-9\s_]/g, " ")
 			.trim()
 			.split(/\s+/)
-			.filter((token) => token.length > 0);
-		if (tokens.length === 0) return "";
-		return tokens.map((token) => `"${token}"*`).join(" OR ");
+			.filter((token) => token.length >= 2 && !FTS_STOPWORDS.has(token));
+
+		const unique = [...new Set(rawTokens)].slice(0, 12);
+		if (unique.length === 0) return "";
+		return unique.map((token) => `"${token}"*`).join(" OR ");
 	},
 
 	/**
@@ -162,7 +279,7 @@ export const memoryMethods = {
 		this: RepositorySelf,
 		chatId: string,
 		query: string,
-		limit: number = 10,
+		limit = 20,
 	): Array<{ id: number; text: string; rank: number }> {
 		const sanitized = this.sanitizeFtsQuery(query);
 		if (!sanitized) return [];
@@ -183,7 +300,53 @@ export const memoryMethods = {
 	},
 
 	/**
-	 * Deletes specific memories by their IDs.
+	 * Performs cross-chat FTS5 search restricted to a user's non-expired PROFILE memories.
+	 */
+	searchUserProfileMemoriesFTS(
+		this: RepositorySelf,
+		userId: number,
+		query: string,
+		limit = 10,
+	): Array<{ id: number; text: string; rank: number }> {
+		if (userId <= 0 || this.isUserOptedOut(userId)) return [];
+		const sanitized = this.sanitizeFtsQuery(query);
+		if (!sanitized) return [];
+
+		try {
+			const now = Math.floor(Date.now() / 1000);
+			return stmts.searchUserProfileMemoriesFTS.all(
+				sanitized,
+				userId,
+				now,
+				limit,
+			) as Array<{ id: number; text: string; rank: number }>;
+		} catch (error) {
+			logger.warn(
+				`[Repository] User profile FTS search failed for query "${query}":`,
+				error,
+			);
+			return [];
+		}
+	},
+
+	searchChatMemoriesVec(
+		chatId: string,
+		query: Float32Array,
+		k = 25,
+	): VecKnnHit[] {
+		return knnSearchChat(db, chatId, query, k);
+	},
+
+	searchUserProfileMemoriesVec(
+		userId: number,
+		query: Float32Array,
+		k = 10,
+	): VecKnnHit[] {
+		return knnSearchUserProfiles(db, userId, query, k);
+	},
+
+	/**
+	 * Deletes specific memories by their IDs (unscoped, for admin/API).
 	 */
 	deleteMemoriesByIds(ids: number[]): void {
 		if (ids.length === 0) return;
@@ -193,11 +356,35 @@ export const memoryMethods = {
 			}
 		});
 		deleteMany(ids);
-		invalidateMemoryCaches();
+		deleteVecRows(db, ids);
 	},
 
 	/**
-	 * Updates a memory in place. Omitted fields keep their current values.
+	 * Deletes specific memories ONLY if they belong to `chatId` (prevents
+	 * cross-chat deletion from hallucinated LLM IDs).
+	 */
+	deleteMemoriesByIdsForChat(chatId: string, ids: number[]): number {
+		if (ids.length === 0) return 0;
+		let deletedCount = 0;
+		const actuallyDeleted: number[] = [];
+		const deleteMany = db.transaction((memoryIds: number[]) => {
+			for (const id of memoryIds) {
+				const res = stmts.deleteMemoryByIdForChat.run(id, chatId);
+				if (res.changes > 0) {
+					deletedCount += res.changes;
+					actuallyDeleted.push(id);
+				}
+			}
+		});
+		deleteMany(ids);
+		if (actuallyDeleted.length > 0) {
+			deleteVecRows(db, actuallyDeleted);
+		}
+		return deletedCount;
+	},
+
+	/**
+	 * Updates a memory in place and keeps `search_content` & `memories_vec` synced.
 	 */
 	updateMemory(
 		id: number,
@@ -205,6 +392,7 @@ export const memoryMethods = {
 			content?: string;
 			category?: MemoryCategory;
 			embedding?: number[] | Float32Array;
+			embeddingModel?: string;
 		},
 	): MemoryRow | null {
 		const existing = stmts.getMemoryById.get(id) as MemoryRow | null;
@@ -212,48 +400,101 @@ export const memoryMethods = {
 
 		const content = updates.content ?? existing.content;
 		const category = updates.category ?? existing.category;
+		const searchContent = foldTurkishText(content);
 		const now = Math.floor(Date.now() / 1000);
 
 		if (updates.embedding && updates.embedding.length > 0) {
+			const floats = toFloat32Array(updates.embedding);
+			const model = updates.embeddingModel || CONFIG.OPENAI_EMBEDDING_MODEL;
 			stmts.updateMemoryWithEmbedding.run(
 				content,
+				searchContent,
 				category,
-				encodeEmbedding(updates.embedding),
+				encodeEmbedding(floats),
+				model,
+				floats.length,
 				now,
 				id,
 			);
+			upsertVecRow(
+				db,
+				id,
+				existing.chat_id,
+				existing.user_id,
+				category,
+				floats,
+				model,
+			);
 		} else {
-			stmts.updateMemoryWithoutEmbedding.run(content, category, now, id);
+			stmts.updateMemoryWithoutEmbedding.run(
+				content,
+				searchContent,
+				category,
+				now,
+				id,
+			);
+			if (existing.embedding && existing.embedding.byteLength > 0) {
+				const existingFloats = decodeEmbedding(existing.embedding);
+				upsertVecRow(
+					db,
+					id,
+					existing.chat_id,
+					existing.user_id,
+					category,
+					existingFloats,
+					existing.embedding_model ?? undefined,
+				);
+			}
 		}
 
-		invalidateMemoryCaches();
 		return { ...existing, content, category, updated_at: now };
 	},
 
-	/**
-	 * Returns the total count of memories stored for a given chat ID.
-	 */
+	getStaleEmbeddingMemories(
+		currentModel: string,
+		expectedDim: number | null,
+		limit = 32,
+	): MemoryRow[] {
+		if (expectedDim && expectedDim > 0) {
+			return db
+				.prepare(
+					`SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at
+					 FROM memories
+					 WHERE embedding IS NULL
+					    OR embedding_model IS NULL
+					    OR embedding_model != ?
+					    OR embedding_dim IS NULL
+					    OR embedding_dim != ?
+					 ORDER BY updated_at DESC
+					 LIMIT ?`,
+				)
+				.all(currentModel, expectedDim, limit) as MemoryRow[];
+		}
+		return db
+			.prepare(
+				`SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at
+				 FROM memories
+				 WHERE embedding IS NULL
+				    OR embedding_model IS NULL
+				    OR embedding_model != ?
+				 ORDER BY updated_at DESC
+				 LIMIT ?`,
+			)
+			.all(currentModel, limit) as MemoryRow[];
+	},
+
 	getMemoryCount(chatId: string): number {
 		const result = stmts.getMemoryCount.get(chatId) as { count: number } | null;
 		return result?.count || 0;
 	},
 
-	/**
-	 * Retrieves a single memory row by ID.
-	 */
 	getMemoryById(id: number): MemoryRow | null {
 		return (stmts.getMemoryById.get(id) as MemoryRow | null) || null;
 	},
 
-	/**
-	 * Retrieves personal memories/facts saved about a specific user across all
-	 * chats, including embeddings for dense ranking.
-	 */
 	getUserAllMemories(this: RepositorySelf, userId: number): MemoryItem[] {
 		if (this.isUserOptedOut(userId)) return [];
-		return readThroughUserMemories(userId, () => {
-			const rows = stmts.getUserMemories.all(userId) as MemoryRow[];
-			return rows.map(rowToMemoryItem);
-		});
+		const rows = stmts.getUserMemories.all(userId) as MemoryRow[];
+		return rows.map(rowToMemoryItem);
 	},
 };

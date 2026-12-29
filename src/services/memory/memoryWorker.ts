@@ -1,12 +1,13 @@
 import type { MemoryCategory, MessageRow } from "../../db/repository";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
+import { jobManager } from "../jobs";
 import { openAiProvider } from "../llm/openAiProvider";
 import {
 	BACKGROUND_EXTRACTION_INTERVAL,
-	MAX_TRACKED_CHATS,
 	TEMPORARY_MEMORY_TTL_DAYS,
 } from "./constants";
+import { generateEmbeddingsBatch } from "./embedding";
 import { processNewMemory } from "./store";
 
 const MEMORY_UPDATE_ITEM_SCHEMA = {
@@ -36,31 +37,25 @@ const MEMORY_UPDATE_ITEM_SCHEMA = {
 	required: ["user_id", "fact"],
 };
 
-const backgroundCounter = new Map<string, number>();
-
 /**
- * Increments message counter for a chat and triggers background memory extraction every 15 messages.
+ * Checks the persistent `chat_job_state` cursor for a chat and schedules
+ * background memory extraction via `jobManager` once enough new human messages
+ * have arrived (survives restarts and prevents overlapping runs).
  */
 export async function checkAndRunBackgroundMemoryExtraction(
 	chatIdStr: string,
 ): Promise<void> {
-	const count = (backgroundCounter.get(chatIdStr) || 0) + 1;
-	if (count < BACKGROUND_EXTRACTION_INTERVAL) {
-		backgroundCounter.set(chatIdStr, count);
-		// Prune map if it grows too large
-		if (backgroundCounter.size > MAX_TRACKED_CHATS) {
-			const firstKey = backgroundCounter.keys().next().value;
-			if (firstKey) backgroundCounter.delete(firstKey);
-		}
+	const jobState = Repository.getChatJobState(chatIdStr);
+	const pendingCount = Repository.countHumanMessagesAfterId(
+		chatIdStr,
+		jobState.last_extracted_msg_id,
+	);
+	if (pendingCount < BACKGROUND_EXTRACTION_INTERVAL) {
 		return;
 	}
 
-	backgroundCounter.set(chatIdStr, 0);
-	runBackgroundMemoryExtraction(chatIdStr).catch((err) => {
-		logger.error(
-			`[MemoryWorker] Background extraction error for chat ${chatIdStr}:`,
-			err,
-		);
+	jobManager.enqueue(`extract:${chatIdStr}`, async () => {
+		await runBackgroundMemoryExtraction(chatIdStr);
 	});
 }
 
@@ -72,12 +67,8 @@ function buildExtractionPrompt(humanMessages: MessageRow[]): string {
 		})
 		.join("\n");
 
-	return `Analyze the following group chat user statements.
-Identify any stated personal facts, user preferences, locations, plans, life updates, purchases, or events about the users in the log.
-Note: Entries marked as [Ses Kaydı] (voice transcription) and [Image] (image description) represent real user statements and media shared in the chat. Extract factual information from them as well (e.g. bought a new motorcycle, went to a concert, shared an event ticket/invoice).
-Do NOT invent facts. Do NOT save jokes or sarcasm.
-
-Return ONLY a JSON array of extracted facts, each linked to the speaker's exact integer user_id.
+	return `Extract stated personal facts, preferences, locations, plans, life updates, purchases, or events from the chat log below (including [Ses Kaydı] and [Image] entries).
+Do NOT invent facts or save jokes/sarcasm. Link each fact to the speaker's exact integer user_id.
 
 Chat Log:
 ${formattedHistory}`;
@@ -95,21 +86,32 @@ function resolveTtl(category: string, ttlDays?: number): number | null {
 	return category === "TEMPORARY" ? TEMPORARY_MEMORY_TTL_DAYS : null;
 }
 
-async function saveExtractedMemories(
-	chatIdStr: string,
+interface ValidExtractedMemory {
+	userId: number;
+	username?: string | null;
+	text: string;
+	category: MemoryCategory;
+	ttlDays: number | null;
+}
+
+function collectValidExtractedMemories(
 	extractedList: unknown[],
 	humanMessages: MessageRow[],
-): Promise<number> {
-	if (!Array.isArray(extractedList) || extractedList.length === 0) return 0;
-
-	const participants = new Map<number, string>();
+): ValidExtractedMemory[] {
+	const participants = new Map<
+		number,
+		{ firstName: string; username?: string | null }
+	>();
 	for (const msg of humanMessages) {
 		if (msg.user_id > 0) {
-			participants.set(msg.user_id, msg.first_name || "User");
+			participants.set(msg.user_id, {
+				firstName: msg.first_name || "User",
+				username: msg.username,
+			});
 		}
 	}
 
-	let savedCount = 0;
+	const validEntries: ValidExtractedMemory[] = [];
 	for (const item of extractedList as Array<{
 		user_id?: number;
 		fact?: string;
@@ -118,47 +120,81 @@ async function saveExtractedMemories(
 	}>) {
 		const userId = item.user_id;
 		const fact = item.fact?.trim();
-		if (typeof userId !== "number" || !participants.has(userId) || !fact) {
-			continue;
-		}
-		if (Repository.isUserOptedOut(userId)) {
-			continue;
-		}
+		const participant =
+			typeof userId === "number" ? participants.get(userId) : undefined;
+		if (typeof userId !== "number" || !participant || !fact) continue;
+		if (Repository.isUserOptedOut(userId)) continue;
 
-		const userName = participants.get(userId) || "User";
 		const category: MemoryCategory =
 			(item.category as MemoryCategory) || "PROFILE";
-
-		await processNewMemory(chatIdStr, `${userName}: ${fact}`, {
+		validEntries.push({
 			userId,
+			username: participant.username,
+			text: `${participant.firstName}: ${fact}`,
 			category,
 			ttlDays: resolveTtl(category, item.ttl_days),
 		});
-		savedCount++;
+	}
+	return validEntries;
+}
+
+async function saveExtractedMemories(
+	chatIdStr: string,
+	extractedList: unknown[],
+	humanMessages: MessageRow[],
+): Promise<number> {
+	if (!Array.isArray(extractedList) || extractedList.length === 0) return 0;
+
+	const validEntries = collectValidExtractedMemories(
+		extractedList,
+		humanMessages,
+	);
+	if (validEntries.length === 0) return 0;
+
+	const embeddings = await generateEmbeddingsBatch(
+		validEntries.map((entry) => entry.text),
+	);
+
+	let savedCount = 0;
+	for (let i = 0; i < validEntries.length; i++) {
+		const entry = validEntries[i];
+		if (!entry) continue;
+		const res = await processNewMemory(chatIdStr, entry.text, {
+			userId: entry.userId,
+			username: entry.username,
+			category: entry.category,
+			ttlDays: entry.ttlDays,
+			embedding: embeddings[i],
+		});
+		if (res.status === "saved") savedCount++;
 	}
 	return savedCount;
 }
 
 /**
- * Analyzes recent group chat messages to extract user facts even if bot didn't respond.
+ * Analyzes new human messages since `last_extracted_msg_id` to extract user
+ * facts, then advances the persistent cursor.
  */
 async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
-	const recentMessages = Repository.getRecentMessages(chatIdStr, 20);
-	const humanMessages = recentMessages.filter(
-		(m) => !m.is_bot_reply && m.user_id > 0,
+	const jobState = Repository.getChatJobState(chatIdStr);
+	const humanMessages = Repository.getHumanMessagesAfterId(
+		chatIdStr,
+		jobState.last_extracted_msg_id,
+		30,
 	);
 	if (humanMessages.length < 3) return;
 
+	const maxRowId = humanMessages[humanMessages.length - 1]?.id ?? 0;
 	const prompt = buildExtractionPrompt(humanMessages);
 	logger.info(
-		`[MemoryWorker] Running background memory extraction for chat ${chatIdStr}...`,
+		`[MemoryWorker] Running background memory extraction for chat ${chatIdStr} (${humanMessages.length} new msgs)...`,
 	);
 
 	try {
 		const extractedList = await openAiProvider.generateStructured<unknown[]>(
 			prompt,
 			getExtractionSchema(),
-			"You are a quiet background memory analyzer for a Telegram group bot. Extract factual details about users. Output strictly JSON.",
+			"Extract factual user details from chat logs as JSON.",
 			undefined,
 			{ chatId: chatIdStr, callType: "memory" },
 		);
@@ -168,6 +204,12 @@ async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 			extractedList,
 			humanMessages,
 		);
+
+		if (maxRowId > jobState.last_extracted_msg_id) {
+			Repository.updateChatJobState(chatIdStr, {
+				last_extracted_msg_id: maxRowId,
+			});
+		}
 
 		if (savedCount > 0) {
 			logger.info(

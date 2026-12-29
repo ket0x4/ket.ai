@@ -61,19 +61,32 @@ function recordUsage(
 	}
 }
 
-function convertTools(tools?: FunctionDeclaration[]) {
+const convertedToolCache = new WeakMap<
+	FunctionDeclaration,
+	OpenAI.Chat.Completions.ChatCompletionTool
+>();
+
+function convertTools(
+	tools?: FunctionDeclaration[],
+): OpenAI.Chat.Completions.ChatCompletionTool[] | undefined {
 	if (!tools || tools.length === 0) return undefined;
-	return tools.map((t) => ({
-		type: "function" as const,
-		function: {
-			name: t.name,
-			description: t.description,
-			parameters: normalizeSchemaSafely(t.parameters) as Record<
-				string,
-				unknown
-			>,
-		},
-	}));
+	return tools.map((t) => {
+		const cached = convertedToolCache.get(t);
+		if (cached) return cached;
+		const converted: OpenAI.Chat.Completions.ChatCompletionTool = {
+			type: "function",
+			function: {
+				name: t.name,
+				description: t.description,
+				parameters: normalizeSchemaSafely(t.parameters) as Record<
+					string,
+					unknown
+				>,
+			},
+		};
+		convertedToolCache.set(t, converted);
+		return converted;
+	});
 }
 
 function convertOpenAiUserMessage(
@@ -98,6 +111,7 @@ function convertOpenAiUserMessage(
 
 function convertOpenAiAssistantMessage(
 	msg: ChatMessage,
+	msgIndex: number,
 ): OpenAI.Chat.Completions.ChatCompletionAssistantMessageParam {
 	const assistantMsg: OpenAI.Chat.Completions.ChatCompletionAssistantMessageParam =
 		{
@@ -106,7 +120,7 @@ function convertOpenAiAssistantMessage(
 		};
 	if (msg.toolCalls && msg.toolCalls.length > 0) {
 		assistantMsg.tool_calls = msg.toolCalls.map((fc, idx) => ({
-			id: fc.id || `call_${idx}_${Date.now()}`,
+			id: fc.id || `call_${msgIndex}_${idx}`,
 			type: "function",
 			function: {
 				name: fc.name,
@@ -120,6 +134,7 @@ function convertOpenAiAssistantMessage(
 function convertSingleMessage(
 	msg: ChatMessage,
 	hasSystemInstruction: boolean,
+	msgIndex: number,
 ): OpenAI.Chat.Completions.ChatCompletionMessageParam | null {
 	switch (msg.role) {
 		case "system":
@@ -129,7 +144,7 @@ function convertSingleMessage(
 		case "user":
 			return convertOpenAiUserMessage(msg);
 		case "assistant":
-			return convertOpenAiAssistantMessage(msg);
+			return convertOpenAiAssistantMessage(msg, msgIndex);
 		case "tool":
 			return {
 				role: "tool",
@@ -187,14 +202,153 @@ function convertMessages(
 	}
 
 	const hasSystem = Boolean(systemInstruction);
-	for (const msg of messages) {
-		const converted = convertSingleMessage(msg, hasSystem);
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		if (!msg) continue;
+		const converted = convertSingleMessage(msg, hasSystem, i);
 		if (converted) {
 			appendOrMergeMessage(out, converted);
 		}
 	}
 
 	return out;
+}
+
+interface StreamedToolCallAcc {
+	id: string;
+	name: string;
+	arguments: string;
+}
+
+function accumulateStreamedToolCalls(
+	toolCallAcc: Map<number, StreamedToolCallAcc>,
+	deltas: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta.ToolCall[],
+): void {
+	for (const tc of deltas) {
+		const existing = toolCallAcc.get(tc.index) ?? {
+			id: "",
+			name: "",
+			arguments: "",
+		};
+		if (tc.id) existing.id = tc.id;
+		if (tc.function?.name) existing.name += tc.function.name;
+		if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+		toolCallAcc.set(tc.index, existing);
+	}
+}
+
+function finalizeStreamResult(
+	accumulatedText: string,
+	finishReason: string | null,
+	toolCallAcc: Map<number, StreamedToolCallAcc>,
+	rawUsage: OpenAI.Completions.CompletionUsage | undefined,
+	options: LlmChatOptions,
+): LlmChatResult {
+	const assembledToolCalls = [...toolCallAcc.entries()]
+		.sort((a, b) => a[0] - b[0])
+		.map(([, tc]) => ({
+			id: tc.id || undefined,
+			type: "function" as const,
+			function: { name: tc.name, arguments: tc.arguments },
+		}));
+
+	const syntheticChoices = [
+		{
+			finish_reason: finishReason,
+			message: {
+				role: "assistant",
+				content: accumulatedText || null,
+				tool_calls:
+					assembledToolCalls.length > 0 ? assembledToolCalls : undefined,
+			},
+		},
+	];
+
+	const toolCalls = extractFunctionCalls({ choices: syntheticChoices });
+	const usage = extractUsage(rawUsage);
+	recordUsage(usage, options.usageContext, "chat");
+	return {
+		text: accumulatedText.trim(),
+		toolCalls,
+		choices: syntheticChoices,
+		usage,
+	};
+}
+
+async function consumeChatStream(
+	client: OpenAI,
+	params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
+		prompt_cache_key?: string;
+	},
+	options: LlmChatOptions,
+): Promise<LlmChatResult> {
+	const stream = await client.chat.completions.create(
+		{ ...params, stream: true, stream_options: { include_usage: true } },
+		{ signal: options.signal },
+	);
+
+	let accumulatedText = "";
+	let finishReason: string | null = null;
+	let rawUsage: OpenAI.Completions.CompletionUsage | undefined;
+	const toolCallAcc = new Map<number, StreamedToolCallAcc>();
+
+	for await (const chunk of stream) {
+		if (chunk.usage) rawUsage = chunk.usage;
+		const choice = chunk.choices?.[0];
+		if (!choice) continue;
+		if (choice.finish_reason) finishReason = choice.finish_reason;
+
+		const delta = choice.delta;
+		if (delta?.tool_calls?.length) {
+			accumulateStreamedToolCalls(toolCallAcc, delta.tool_calls);
+		}
+		if (delta?.content) {
+			accumulatedText += delta.content;
+			if (toolCallAcc.size === 0) options.onTextDelta?.(accumulatedText);
+		}
+	}
+
+	return finalizeStreamResult(
+		accumulatedText,
+		finishReason,
+		toolCallAcc,
+		rawUsage,
+		options,
+	);
+}
+
+function buildChatParams(
+	messages: ChatMessage[],
+	options?: LlmChatOptions,
+): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
+	prompt_cache_key?: string;
+} {
+	const openAiMessages = convertMessages(messages, options?.systemInstruction);
+	const tools = convertTools(options?.tools);
+	const safeMaxTokens = Math.min(
+		options?.maxTokens && options.maxTokens > 0 ? options.maxTokens : 2048,
+		4096,
+	);
+
+	const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
+		prompt_cache_key?: string;
+	} = {
+		model: CONFIG.OPENAI_MODEL,
+		messages: openAiMessages,
+		max_tokens: safeMaxTokens,
+	};
+
+	if (tools) {
+		params.tools = tools;
+		params.tool_choice = options?.toolChoice ?? "auto";
+	}
+	if (CONFIG.ENABLE_PROMPT_CACHE_KEY && options?.promptCacheKey) {
+		params.prompt_cache_key = options.promptCacheKey;
+	}
+	if (!tools && options?.responseFormat === "json") {
+		params.response_format = { type: "json_object" };
+	}
+	return params;
 }
 
 class OpenAiProvider implements LlmProvider {
@@ -205,39 +359,22 @@ class OpenAiProvider implements LlmProvider {
 		options?: LlmChatOptions,
 	): Promise<LlmChatResult> {
 		const client = getOpenAiClient();
-		const openAiMessages = convertMessages(
-			messages,
-			options?.systemInstruction,
-		);
-		const tools = convertTools(options?.tools);
+		const params = buildChatParams(messages, options);
 
-		// Safe token limit for local models / OpenAI provider to prevent context OOM / 400 errors
-		const safeMaxTokens = Math.min(
-			options?.maxTokens && options.maxTokens > 0 ? options.maxTokens : 2048,
-			4096,
-		);
-
-		const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming =
-			{
-				model: CONFIG.OPENAI_MODEL,
-				messages: openAiMessages,
-				max_tokens: safeMaxTokens,
-			};
-
-		if (tools) {
-			params.tools = tools;
-			params.tool_choice = "auto";
-		}
-
-		if (!tools && options?.responseFormat === "json") {
-			params.response_format = { type: "json_object" };
+		if (options?.onTextDelta) {
+			try {
+				return await consumeChatStream(client, params, options);
+			} catch (err) {
+				if (options.signal?.aborted) throw err;
+				logger.warn(
+					"[OpenAI] Streaming failed; falling back to non-streaming:",
+					err instanceof Error ? err.message : String(err),
+				);
+			}
 		}
 
 		const completion = await runApiCall(
-			() =>
-				client.chat.completions.create(params, {
-					signal: options?.signal,
-				}),
+			() => client.chat.completions.create(params, { signal: options?.signal }),
 			{
 				retries: 3,
 				baseDelayMs: 500,
@@ -271,18 +408,18 @@ class OpenAiProvider implements LlmProvider {
 
 		let schemaDescription = "";
 		if (schema && typeof schema === "object") {
-			schemaDescription = `\nRequired JSON Schema:\n${JSON.stringify(normalizeSchemaSafely(schema), null, 2)}`;
+			schemaDescription = `Schema: ${JSON.stringify(normalizeSchemaSafely(schema))}`;
 		}
 
 		const systemPrompt = [
-			systemInstruction || "You are an accurate, structured JSON generator.",
+			systemInstruction || "Return strictly valid JSON.",
 			isArraySchema
-				? "Output strictly a valid JSON array matching the requested schema. Return ONLY JSON without markdown backticks."
-				: "Output strictly valid JSON matching the requested schema. Return ONLY JSON without markdown backticks.",
+				? "Return ONLY a raw JSON array matching the schema (no markdown)."
+				: "Return ONLY a raw JSON object matching the schema (no markdown).",
 			schemaDescription,
 		]
 			.filter(Boolean)
-			.join("\n\n");
+			.join("\n");
 
 		const responseFormat:
 			| OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"]

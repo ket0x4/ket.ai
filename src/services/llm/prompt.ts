@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { IS_TEST } from "../../config/env";
+import { DEFAULT_PERSONA_SEED } from "../../db/personaDefaults";
 import logger from "../../utils/logger";
 
 const SYSTEM_PROMPT_FILE = "system.txt";
@@ -38,19 +39,18 @@ function buildToolAvailabilityRule(enabledTools: Iterable<string>): string {
 
 /**
  * Builds the strictly static, KV/prefix-cacheable system instruction.
- * Volatile per-turn context (date, group chat log, RAG memories, attached
- * document preview) is placed in the trailing user turn instead so provider
- * and local KV caches stay warm across turns.
+ * Always injects `### ACTIVE PERSONA ###` (custom persona or default ket.ai
+ * voice) so personas never conflict with core mechanics in `system.txt`.
  */
 export function getSystemInstruction(
 	personaPrompt?: string,
 	enabledTools?: Iterable<string>,
 ): string {
-	const sections = [systemPrompt];
-
-	if (personaPrompt?.trim()) {
-		sections.push(`\n\n### ACTIVE PERSONA ###\n${personaPrompt.trim()}`);
-	}
+	const activePersona = personaPrompt?.trim() || DEFAULT_PERSONA_SEED.prompt;
+	const sections = [
+		systemPrompt,
+		`\n\n### ACTIVE PERSONA ###\n${activePersona}`,
+	];
 
 	if (enabledTools) {
 		sections.push(buildToolAvailabilityRule(enabledTools));

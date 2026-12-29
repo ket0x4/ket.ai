@@ -39,6 +39,10 @@ export type AgentEvent =
 			toolName: string;
 			step: number;
 			reason: string;
+	  }
+	| {
+			type: "text-delta";
+			text: string;
 	  };
 
 export type AgentEventHandler = (event: AgentEvent) => void | Promise<void>;

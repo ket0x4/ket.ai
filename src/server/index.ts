@@ -60,8 +60,33 @@ function safeRemoteAddress(server: unknown, req: Request): string {
 	}
 }
 
+function resolveAllowedCorsOrigin(): string {
+	try {
+		return new URL(CONFIG.WEB_APP_URL).origin;
+	} catch {
+		return "";
+	}
+}
+
+function buildCorsPreflightResponse(
+	req: Request,
+	allowedOrigin: string,
+): Response {
+	const reqOrigin = req.headers.get("origin") || "";
+	const headers: Record<string, string> = {
+		"Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data",
+		"Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+		Vary: "Origin",
+	};
+	if (allowedOrigin && reqOrigin === allowedOrigin) {
+		headers["Access-Control-Allow-Origin"] = allowedOrigin;
+	}
+	return new Response(null, { status: 204, headers });
+}
+
 export function startServer(): ReturnType<typeof Bun.serve> {
 	const port = CONFIG.WEB_PORT;
+	const allowedOrigin = resolveAllowedCorsOrigin();
 
 	logger.info(
 		`[Server] Starting Telegram Mini App HTTP server on port ${port}...`,
@@ -73,14 +98,7 @@ export function startServer(): ReturnType<typeof Bun.serve> {
 			const url = new URL(req.url);
 
 			if (req.method === "OPTIONS") {
-				return new Response(null, {
-					status: 204,
-					headers: {
-						"Access-Control-Allow-Origin": "*",
-						"Access-Control-Allow-Headers": "*",
-						"Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-					},
-				});
+				return buildCorsPreflightResponse(req, allowedOrigin);
 			}
 
 			if (url.pathname.startsWith("/api/")) {

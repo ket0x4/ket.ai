@@ -145,4 +145,15 @@ export const tokenUsageMethods = {
 
 		return buildSummary(rows);
 	},
+
+	getChatTokensUsedSince(chatId: string, sinceUnix: number): number {
+		const row = db
+			.prepare(
+				`SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) as total
+				 FROM token_usage
+				 WHERE chat_id = ? AND created_at >= ?`,
+			)
+			.get(chatId, sinceUnix) as { total: number } | null;
+		return row?.total ?? 0;
+	},
 };

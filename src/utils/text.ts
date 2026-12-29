@@ -37,3 +37,32 @@ export function resolveMessageFallback(msg: MessageRow): string {
 	}
 	return "[Media]";
 }
+
+const TURKISH_FOLD_MAP: Record<string, string> = {
+	ı: "i",
+	İ: "i",
+	I: "i",
+	ş: "s",
+	Ş: "s",
+	ğ: "g",
+	Ğ: "g",
+	ü: "u",
+	Ü: "u",
+	ö: "o",
+	Ö: "o",
+	ç: "c",
+	Ç: "c",
+};
+
+/**
+ * Folds Turkish letters and Unicode diacritics into lowercase ASCII-friendly
+ * text for consistent FTS5 indexing and querying (e.g. "hatırla" <-> "hatirla").
+ */
+export function foldTurkishText(text: string): string {
+	if (!text) return "";
+	return text
+		.replace(/[ıİIşŞğĞüÜöÖçÇ]/g, (ch) => TURKISH_FOLD_MAP[ch] ?? ch)
+		.toLowerCase()
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "");
+}

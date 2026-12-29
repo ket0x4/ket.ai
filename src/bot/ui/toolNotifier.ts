@@ -2,6 +2,7 @@ import type { Context } from "grammy";
 import type { AgentEventHandler } from "../../agent/events";
 import type { ToolProgressUpdate } from "../../agent/types";
 import logger from "../../utils/logger";
+import { stripEmoji } from "../../utils/text";
 
 export interface ToolNotifier {
 	onEvent: AgentEventHandler;
@@ -53,6 +54,8 @@ function resolveToolStatusMessage(
 	switch (toolName) {
 		case "fetch_url":
 			return `🌐 Fetching ${typeof args.url === "string" ? args.url.slice(0, 45) : "web page"}...`;
+		case "save_memory":
+			return "Saving memory...";
 		case "search_workspace":
 			return `🔎 Searching workspace for "${typeof args.query === "string" ? args.query.slice(0, 30) : "..."}"...`;
 		case "edit_workspace_file":
@@ -83,6 +86,14 @@ function extractRecentStdoutSnippet(fullStdout?: string, maxLines = 3): string {
 	return recent
 		.map((l) => `> ${l.length > 70 ? `${l.slice(0, 67)}...` : l}`)
 		.join("\n");
+}
+
+function formatStreamPreview(accumulated: string): string | null {
+	const preview = stripEmoji(
+		accumulated.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ""),
+	).trim();
+	if (preview.length < 24) return null;
+	return preview.length > 3900 ? `${preview.slice(0, 3900)}...` : preview;
 }
 
 export function createToolNotifier(
@@ -191,12 +202,45 @@ export function createToolNotifier(
 		queueUpdate(fullMessage);
 	};
 
+	let isSendingInitialStream = false;
+
+	const handleTextDelta = async (accumulated: string): Promise<void> => {
+		if (isCleanedUp) return;
+		const rendered = formatStreamPreview(accumulated);
+		if (!rendered) return;
+
+		if (statusMessageId) {
+			queueUpdate(rendered);
+			return;
+		}
+		if (isSendingInitialStream) return;
+		isSendingInitialStream = true;
+		try {
+			const sentMsg = await ctx
+				.reply(
+					rendered,
+					replyToMessageId
+						? { reply_to_message_id: replyToMessageId }
+						: undefined,
+				)
+				.catch(() => null);
+			if (sentMsg && !isCleanedUp) {
+				statusMessageId = sentMsg.message_id;
+				lastEditTime = Date.now();
+			}
+		} finally {
+			isSendingInitialStream = false;
+		}
+	};
+
 	return {
 		onEvent: async (event) => {
 			if (event.type === "tool-call") {
 				await handleToolCall(event.toolName, event.args, event.step);
 			} else if (event.type === "tool-progress") {
 				await handleToolProgress(event.progress);
+			} else if (event.type === "text-delta") {
+				await handleTextDelta(event.text);
 			}
 			// "media-generated" events are handled by the caller (artifact delivery).
 		},

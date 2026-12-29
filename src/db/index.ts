@@ -5,6 +5,14 @@ import { CONFIG } from "../config/index";
 import logger from "../utils/logger";
 import { createSchema } from "./schema";
 import { seedDefaultPersonas } from "./seed";
+import {
+	bootstrapVecIndex,
+	configureSqliteForExtensions,
+	loadSqliteVec,
+} from "./vec";
+
+// Must be called before `new Database(...)` on macOS.
+configureSqliteForExtensions();
 
 // Ensure the database directory exists. Fall back to a local data directory
 // when the configured root is not writable (e.g. a read-only container mount).
@@ -32,5 +40,7 @@ db.run("PRAGMA temp_store=MEMORY");
 db.run("PRAGMA busy_timeout=5000");
 db.run("PRAGMA foreign_keys=ON");
 
+loadSqliteVec(db);
 createSchema(db);
+bootstrapVecIndex(db);
 seedDefaultPersonas(db);

@@ -1,7 +1,8 @@
 import { CONFIG } from "../../config/index";
 import logger from "../../utils/logger";
 import { db } from "../index";
-import { invalidateMemoryCaches, invalidatePersonaCaches } from "./cache";
+import { deleteVecRowsForChat } from "../vec";
+import { invalidatePersonaCaches } from "./cache";
 import { stmts } from "./statements";
 import type { ChatRow, RepositorySelf } from "./types";
 
@@ -49,10 +50,14 @@ export const chatMethods = {
 			stmts.updateChatIdForChats.run(newChatId, oldChatId);
 			stmts.updateChatIdForMessages.run(newChatId, oldChatId);
 			stmts.updateChatIdForMemories.run(newChatId, oldChatId);
+			db.prepare("UPDATE chat_job_state SET chat_id = ? WHERE chat_id = ?").run(
+				newChatId,
+				oldChatId,
+			);
 		});
 
 		transaction();
-		invalidateMemoryCaches();
+		deleteVecRowsForChat(db, oldChatId);
 		invalidatePersonaCaches();
 	},
 

@@ -217,6 +217,11 @@ export const api = {
 					body: JSON.stringify(chatId ? { chatId } : {}),
 				},
 			),
+		reindex: () =>
+			apiFetch<{ success: boolean; reindexed: number; remaining: number }>(
+				"/api/memories/reindex",
+				{ method: "POST" },
+			),
 		export: () => apiFetch<unknown>("/api/memories/export"),
 		import: (
 			memories: Array<{

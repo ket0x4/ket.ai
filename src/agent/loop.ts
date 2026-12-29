@@ -1,6 +1,5 @@
 import { CONFIG } from "../config";
 import { openAiProvider } from "../services/llm/openAiProvider";
-import { getSystemInstruction } from "../services/llm/prompt";
 import {
 	calibrateCharsPerToken,
 	fitMessagesToContextWindow,
@@ -13,7 +12,6 @@ import {
 	type ToolExecutionOptions,
 } from "./executor";
 import { extractFunctionCalls, type RawFunctionCall } from "./functionCalls";
-import { toolRegistry } from "./registry";
 import type { FunctionDeclaration } from "./types";
 
 interface AgentLoopOptions extends ToolExecutionOptions {
@@ -23,16 +21,12 @@ interface AgentLoopOptions extends ToolExecutionOptions {
 /** Provider-agnostic generation config for the whole loop. */
 interface AgentLoopConfig {
 	systemInstruction?: string;
-	personaPrompt?: string;
 	maxOutputTokens?: number;
 	tools?: FunctionDeclaration[];
-	/** Enables session-sticky workspace tool unlocking when code runs mid-loop. */
-	dynamicWorkspaceTools?: boolean;
-	initialWorkspaceUnlocked?: boolean;
+	promptCacheKey?: string;
 }
 
 const BLOCKING_FINISH_REASONS = new Set(["content_filter"]);
-const WORKSPACE_UNLOCK_TRIGGERS = new Set(["execute_code", "execute_bash"]);
 
 function generateTraceId(): string {
 	return `trace_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -224,7 +218,7 @@ interface ToolStepInput {
 
 async function processToolStep(
 	input: ToolStepInput,
-): Promise<{ aborted: boolean; ranAny: boolean; unlockedWorkspace: boolean }> {
+): Promise<{ aborted: boolean; ranAny: boolean }> {
 	const {
 		messages,
 		functionCalls,
@@ -269,10 +263,6 @@ async function processToolStep(
 		responses.set(fc, buildToolMessage(fc, ranResults[index]));
 	});
 
-	const unlockedWorkspace = toRun.some((fc) =>
-		WORKSPACE_UNLOCK_TRIGGERS.has(fc.name),
-	);
-
 	const notices = trackFailures(
 		ranResults,
 		toRun,
@@ -309,7 +299,6 @@ async function processToolStep(
 	return {
 		aborted: Boolean(stepOptions.signal?.aborted),
 		ranAny: toRun.length > 0,
-		unlockedWorkspace,
 	};
 }
 
@@ -331,19 +320,25 @@ function makeEventDispatcher(
 
 async function generateFinalSummary(
 	messages: ChatMessage[],
-	systemInstruction: string | undefined,
+	config: AgentLoopConfig,
 	options: AgentLoopOptions,
 	charsPerToken?: number,
 ): Promise<string> {
 	const fitted = fitMessagesToContextWindow(messages, {
-		systemInstruction,
+		systemInstruction: config.systemInstruction,
+		tools: config.tools,
 		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
 		maxOutputTokens: 1024,
 		maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
 		charsPerToken,
 	});
+	// Keep the exact same tools array with toolChoice: "none" so the final
+	// summary call reuses the KV prefix cache from the preceding agent step.
 	const result = await openAiProvider.chat(fitted.messages, {
-		systemInstruction,
+		systemInstruction: config.systemInstruction,
+		tools: config.tools,
+		toolChoice: config.tools ? "none" : undefined,
+		promptCacheKey: config.promptCacheKey,
 		maxTokens: 1024,
 		signal: options.signal,
 		usageContext: {
@@ -357,7 +352,7 @@ async function generateFinalSummary(
 
 async function finalizeAfterToolExecution(
 	messages: ChatMessage[],
-	systemInstruction: string | undefined,
+	config: AgentLoopConfig,
 	responseText: string,
 	executedTools: boolean,
 	options: AgentLoopOptions,
@@ -371,12 +366,7 @@ async function finalizeAfterToolExecution(
 		logger.info(
 			`[Agent:${traceId}] Generating final summary after tool execution...`,
 		);
-		return await generateFinalSummary(
-			messages,
-			systemInstruction,
-			options,
-			charsPerToken,
-		);
+		return await generateFinalSummary(messages, config, options, charsPerToken);
 	} catch (err) {
 		logger.warn(`[Agent:${traceId}] Error generating final summary:`, err);
 		return responseText;
@@ -405,39 +395,12 @@ function resolveLoopOptions(options: AgentLoopOptions): {
 	return { traceId, stepOptions: { ...options, traceId, sentFiles } };
 }
 
-function resolveStepToolsAndSystem(
-	config: AgentLoopConfig,
-	workspaceUnlocked: boolean,
-): {
-	tools: FunctionDeclaration[] | undefined;
-	systemInstruction: string | undefined;
-} {
-	if (!config.dynamicWorkspaceTools) {
-		return {
-			tools: config.tools,
-			systemInstruction: config.systemInstruction,
-		};
-	}
-	const declarations = toolRegistry.getFunctionDeclarations({
-		includeWorkspaceTools: workspaceUnlocked,
-	});
-	const tools = declarations.length > 0 ? declarations : undefined;
-	const systemInstruction = getSystemInstruction(
-		config.personaPrompt,
-		tools ? tools.map((t) => t.name) : undefined,
-	);
-	return { tools, systemInstruction };
-}
-
 interface LoopState {
 	responseText: string;
 	executedTools: boolean;
 	retriedBlockedResponse: boolean;
 	stallCount: number;
-	workspaceUnlocked: boolean;
 	charsPerToken?: number;
-	activeTools?: FunctionDeclaration[];
-	activeSystemInstruction?: string;
 	callCounts: Map<string, number>;
 	failureCounts: Map<string, number>;
 	validationGraceUsed: Set<string>;
@@ -455,8 +418,8 @@ async function runSingleStep(
 ): Promise<"continue" | "break" | "abort"> {
 	await dispatch({ type: "step-start", step, maxSteps });
 
-	const tools = state.activeTools;
-	const systemInstruction = state.activeSystemInstruction;
+	const tools = config.tools;
+	const systemInstruction = config.systemInstruction;
 	const maxOut = config.maxOutputTokens ?? 2048;
 
 	const fitted = fitMessagesToContextWindow(messages, {
@@ -476,8 +439,14 @@ async function runSingleStep(
 	const response = await openAiProvider.chat(fitted.messages, {
 		tools,
 		systemInstruction,
+		promptCacheKey: config.promptCacheKey,
 		maxTokens: maxOut,
 		signal: stepOptions.signal,
+		onTextDelta: stepOptions.onEvent
+			? (text) => {
+					void dispatch({ type: "text-delta", text });
+				}
+			: undefined,
 		usageContext: {
 			chatId: stepOptions.chatId,
 			userId: stepOptions.userId,
@@ -516,7 +485,7 @@ async function runSingleStep(
 		`[Agent:${traceId}] Model requested ${functionCalls.length} tool call(s) at step ${step}`,
 	);
 
-	const { aborted, ranAny, unlockedWorkspace } = await processToolStep({
+	const { aborted, ranAny } = await processToolStep({
 		messages,
 		functionCalls,
 		response,
@@ -529,20 +498,6 @@ async function runSingleStep(
 		validationGraceUsed: state.validationGraceUsed,
 		dispatch,
 	});
-
-	if (
-		unlockedWorkspace &&
-		!state.workspaceUnlocked &&
-		config.dynamicWorkspaceTools
-	) {
-		state.workspaceUnlocked = true;
-		const next = resolveStepToolsAndSystem(config, true);
-		state.activeTools = next.tools;
-		state.activeSystemInstruction = next.systemInstruction;
-		logger.info(
-			`[Agent:${traceId}] Unlocked workspace tools for remaining steps in session.`,
-		);
-	}
 
 	if (aborted) return "abort";
 
@@ -570,17 +525,11 @@ export async function runAgentLoop(
 	const maxSteps = CONFIG.MAX_AGENT_STEPS;
 	const dispatch = makeEventDispatcher(options.onEvent, traceId);
 
-	const initialUnlocked = Boolean(config.initialWorkspaceUnlocked);
-	const initial = resolveStepToolsAndSystem(config, initialUnlocked);
-
 	const state: LoopState = {
 		responseText: "",
 		executedTools: false,
 		retriedBlockedResponse: false,
 		stallCount: 0,
-		workspaceUnlocked: initialUnlocked,
-		activeTools: initial.tools,
-		activeSystemInstruction: initial.systemInstruction,
 		callCounts: new Map<string, number>(),
 		failureCounts: new Map<string, number>(),
 		validationGraceUsed: new Set<string>(),
@@ -607,7 +556,7 @@ export async function runAgentLoop(
 
 	return finalizeAfterToolExecution(
 		messages,
-		state.activeSystemInstruction,
+		config,
 		state.responseText,
 		state.executedTools,
 		stepOptions,

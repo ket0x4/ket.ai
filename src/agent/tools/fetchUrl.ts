@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { CONFIG } from "../../config";
 import logger from "../../utils/logger";
 import type { AgentTool, ToolExecutionContext } from "../types";
@@ -5,6 +7,7 @@ import type { AgentTool, ToolExecutionContext } from "../types";
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_CHARS = 4000;
 const MAX_RAW_BYTES = 3 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
 
 interface FetchUrlArgs {
 	url: string;
@@ -41,6 +44,81 @@ const ENTITY_MAP: Record<string, string> = {
 	ldquo: "“",
 };
 
+const BLOCKED_HOSTNAMES = new Set([
+	"localhost",
+	"ket-sandbox",
+	"ket-ai",
+	"metadata.google.internal",
+]);
+
+function isPrivateIpv4(ip: string): boolean {
+	const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+	if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+	const [a, b] = parts as [number, number, number, number];
+	if (a === 0 || a === 10 || a === 127) return true;
+	if (a === 169 && b === 254) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 192 && b === 168) return true;
+	if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+	return false;
+}
+
+function isPrivateIpv6(ip: string): boolean {
+	const normalized = ip.toLowerCase();
+	if (normalized === "::1" || normalized === "::") return true;
+	if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA
+	if (
+		normalized.startsWith("fe8") ||
+		normalized.startsWith("fe9") ||
+		normalized.startsWith("fea") ||
+		normalized.startsWith("feb")
+	) {
+		return true; // link-local
+	}
+	if (normalized.startsWith("::ffff:")) {
+		return isPrivateIpv4(normalized.slice(7));
+	}
+	return false;
+}
+
+function isBlockedIp(ip: string): boolean {
+	const kind = isIP(ip);
+	if (kind === 4) return isPrivateIpv4(ip);
+	if (kind === 6) return isPrivateIpv6(ip);
+	return false;
+}
+
+async function assertSafeTargetHost(url: URL): Promise<string | null> {
+	const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	if (
+		!host ||
+		BLOCKED_HOSTNAMES.has(host) ||
+		host.endsWith(".localhost") ||
+		host.endsWith(".local") ||
+		host.endsWith(".internal")
+	) {
+		return `Access denied: internal host '${host}' is blocked.`;
+	}
+
+	if (isIP(host)) {
+		return isBlockedIp(host)
+			? `Access denied: private/internal IP '${host}' is blocked.`
+			: null;
+	}
+
+	try {
+		const records = await lookup(host, { all: true });
+		for (const rec of records) {
+			if (isBlockedIp(rec.address)) {
+				return `Access denied: host '${host}' resolves to private IP '${rec.address}'.`;
+			}
+		}
+	} catch {
+		return `Could not resolve host '${host}'.`;
+	}
+	return null;
+}
+
 function decodeEntities(text: string): string {
 	return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, entity) => {
 		if (entity.startsWith("#x") || entity.startsWith("#X")) {
@@ -55,15 +133,14 @@ function decodeEntities(text: string): string {
 	});
 }
 
-/**
- * Converts an HTML document into readable plain text: drops script/style/nav
- * noise, collapses whitespace, and decodes common entities.
- */
 function htmlToText(html: string): string {
 	if (!html) return "";
 	const withoutNoise = html
 		.replace(/<!--[\s\S]*?-->/g, " ")
-		.replace(/<(script|style|noscript|svg|head)\b[\s\S]*?<\/\1>/gi, " ")
+		.replace(
+			/<(script|style|noscript|svg|head|nav|header|footer|aside|form)\b[\s\S]*?<\/\1>/gi,
+			" ",
+		)
 		.replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\s*\/?>/gi, "\n")
 		.replace(/<[^>]+>/g, " ");
 	const decoded = decodeEntities(withoutNoise);
@@ -77,6 +154,7 @@ function htmlToText(html: string): string {
 async function readFetchBody(
 	response: Response,
 	rawUrl: string,
+	finalUrl: string,
 	maxChars: number,
 ): Promise<FetchUrlResult> {
 	const contentType = response.headers.get("content-type") || "";
@@ -85,7 +163,7 @@ async function readFetchBody(
 		return {
 			success: false,
 			url: rawUrl,
-			final_url: response.url,
+			final_url: finalUrl,
 			status: response.status,
 			content_type: contentType,
 			error: `Response too large (${buffer.byteLength} bytes).`,
@@ -103,7 +181,7 @@ async function readFetchBody(
 	return {
 		success: response.ok,
 		url: rawUrl,
-		final_url: response.url !== rawUrl ? response.url : undefined,
+		final_url: finalUrl !== rawUrl ? finalUrl : undefined,
 		status: response.status,
 		content_type: contentType || undefined,
 		text: truncated ? text.slice(0, maxChars) : text,
@@ -155,11 +233,63 @@ function validateFetchUrl(rawUrl: string): {
 	return { parsed };
 }
 
-/**
- * Fetches a URL and returns readable text. Intended for lightweight page
- * reads without paying for a full sandbox round trip. HTML is converted to
- * plain text; JSON/text bodies are returned as-is.
- */
+async function fetchWithSafeRedirects(
+	initialUrl: URL,
+	signal: AbortSignal,
+): Promise<{ response?: Response; finalUrl: string; error?: string }> {
+	let current = initialUrl;
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+		const blockReason = await assertSafeTargetHost(current);
+		if (blockReason) {
+			return { finalUrl: current.toString(), error: blockReason };
+		}
+
+		const response = await fetch(current.toString(), {
+			redirect: "manual",
+			signal,
+			headers: {
+				"User-Agent":
+					"Mozilla/5.0 (compatible; ket.ai/1.0; +https://t.me/) readability-fetcher",
+				Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
+			},
+		});
+
+		const location = response.headers.get("location");
+		if (
+			response.status >= 300 &&
+			response.status < 400 &&
+			location &&
+			hop < MAX_REDIRECTS
+		) {
+			current = new URL(location, current);
+			if (current.protocol !== "http:" && current.protocol !== "https:") {
+				return {
+					finalUrl: current.toString(),
+					error: `Blocked redirect to unsupported protocol '${current.protocol}'.`,
+				};
+			}
+			continue;
+		}
+
+		return { response, finalUrl: current.toString() };
+	}
+
+	return {
+		finalUrl: current.toString(),
+		error: `Too many redirects (max ${MAX_REDIRECTS}).`,
+	};
+}
+
+function resolvePositiveClamped(
+	val: number | undefined,
+	fallback: number,
+	max: number,
+): number {
+	return typeof val === "number" && Number.isFinite(val) && val > 0
+		? Math.min(val, max)
+		: fallback;
+}
+
 async function fetchUrl(
 	args: FetchUrlArgs,
 	context?: ToolExecutionContext,
@@ -168,30 +298,40 @@ async function fetchUrl(
 	const { parsed, error } = validateFetchUrl(rawUrl);
 	if (error || !parsed) return error as FetchUrlResult;
 
-	const timeoutMs =
-		Number.isFinite(args.timeoutMs) && (args.timeoutMs as number) > 0
-			? Math.min(args.timeoutMs as number, 60000)
-			: DEFAULT_TIMEOUT_MS;
-	const maxChars =
-		Number.isFinite(args.maxChars) && (args.maxChars as number) > 0
-			? Math.min(args.maxChars as number, 40000)
-			: DEFAULT_MAX_CHARS;
+	const timeoutMs = resolvePositiveClamped(
+		args.timeoutMs,
+		DEFAULT_TIMEOUT_MS,
+		60000,
+	);
+	const maxChars = resolvePositiveClamped(
+		args.maxChars,
+		DEFAULT_MAX_CHARS,
+		40000,
+	);
 
 	const signals = [AbortSignal.timeout(timeoutMs)];
 	if (context?.signal) signals.push(context.signal);
 
 	try {
 		logger.info(`[FetchUrlTool] Fetching ${parsed.toString()}...`);
-		const response = await fetch(parsed.toString(), {
-			redirect: "follow",
-			signal: AbortSignal.any(signals),
-			headers: {
-				"User-Agent":
-					"Mozilla/5.0 (compatible; ket.ai/1.0; +https://t.me/) readability-fetcher",
-				Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
-			},
-		});
-		return await readFetchBody(response, rawUrl, maxChars);
+		const result = await fetchWithSafeRedirects(
+			parsed,
+			AbortSignal.any(signals),
+		);
+		if (result.error || !result.response) {
+			return {
+				success: false,
+				url: rawUrl,
+				final_url: result.finalUrl !== rawUrl ? result.finalUrl : undefined,
+				error: result.error || "Fetch failed.",
+			};
+		}
+		return await readFetchBody(
+			result.response,
+			rawUrl,
+			result.finalUrl,
+			maxChars,
+		);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		logger.warn(`[FetchUrlTool] Failed to fetch ${rawUrl}:`, message);

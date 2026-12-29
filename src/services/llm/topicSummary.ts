@@ -1,18 +1,9 @@
+import { CONFIG } from "../../config";
 import type { MessageRow } from "../../db/repository";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
+import { jobManager } from "../jobs";
 import { openAiProvider } from "./openAiProvider";
-
-const lastSummarizedCount = new Map<string, number>();
-const MAX_TRACKED_CHATS = 200;
-
-function recordSummarizedCount(chatIdStr: string, count: number): void {
-	lastSummarizedCount.set(chatIdStr, count);
-	if (lastSummarizedCount.size > MAX_TRACKED_CHATS) {
-		const firstKey = lastSummarizedCount.keys().next().value;
-		if (firstKey) lastSummarizedCount.delete(firstKey);
-	}
-}
 
 export async function summarizeTopic(
 	history: MessageRow[],
@@ -44,9 +35,9 @@ export async function summarizeTopic(
 		const parsed = await openAiProvider.generateStructured<{
 			summary?: string;
 		}>(
-			`Summarize the main topic of this conversation in 1-2 short sentences:\n\n${lines}`,
+			`Summarize the main topic of this chat in 1-2 short sentences:\n\n${lines}`,
 			schema,
-			"Summarize group chats in 1-2 concise sentences.",
+			"Summarize group chat topics concisely.",
 			undefined,
 			{ chatId, callType: "summary" },
 		);
@@ -59,40 +50,46 @@ export async function summarizeTopic(
 }
 
 /**
- * Keeps the per-chat topic summary fresh: summarizes in the background once
- * enough new messages have arrived, and returns the current summary.
+ * Keeps the per-chat topic summary fresh using persistent `chat_job_state`
+ * cursors and single-flight locking via `jobManager`.
  */
 export async function ensureTopicSummary(
 	chatIdStr: string,
 	currentTopic: string | null,
 ): Promise<string> {
-	const currentCount = Repository.getMessageCount(chatIdStr);
-	if (currentTopic && !lastSummarizedCount.has(chatIdStr)) {
-		recordSummarizedCount(chatIdStr, currentCount);
-		return currentTopic;
+	if (!CONFIG.ENABLE_SPONTANEOUS_REPLIES) {
+		return currentTopic || "";
+	}
+	const chat = Repository.getChat(chatIdStr);
+	if (chat && chat.spontaneous_enabled === 0) {
+		return currentTopic || "";
 	}
 
-	const lastCount = lastSummarizedCount.get(chatIdStr) || 0;
+	const jobState = Repository.getChatJobState(chatIdStr);
+	const newMessages = Repository.countMessagesAfterId(
+		chatIdStr,
+		jobState.last_topic_msg_id,
+	);
 	const shouldSummarize =
-		(!currentTopic && currentCount >= 6) || currentCount - lastCount >= 10;
+		(!currentTopic && newMessages >= 6) || newMessages >= 10;
 
 	if (shouldSummarize) {
-		recordSummarizedCount(chatIdStr, currentCount);
-		const history = Repository.getRecentMessages(chatIdStr, 20);
-		void summarizeTopic(history, chatIdStr)
-			.then((summary) => {
-				if (summary) {
-					Repository.updateChatSettings(chatIdStr, {
-						current_topic: summary,
-					});
-					logger.info(
-						`[Summarizer] Updated topic summary for ${chatIdStr}: "${summary}"`,
-					);
-				}
-			})
-			.catch((err) => {
-				logger.warn(`[Summarizer] Background summary failed:`, err);
-			});
+		jobManager.enqueue(`topic:${chatIdStr}`, async () => {
+			const latestRowId = Repository.getLatestMessageRowId(chatIdStr);
+			const history = Repository.getRecentMessages(chatIdStr, 20);
+			const summary = await summarizeTopic(history, chatIdStr);
+			if (summary) {
+				Repository.updateChatSettings(chatIdStr, {
+					current_topic: summary,
+				});
+				Repository.updateChatJobState(chatIdStr, {
+					last_topic_msg_id: latestRowId,
+				});
+				logger.info(
+					`[Summarizer] Updated topic summary for ${chatIdStr}: "${summary}"`,
+				);
+			}
+		});
 	}
 
 	return currentTopic || "";

@@ -201,6 +201,24 @@ const EngineSettingsSection: FC<EngineSettingsSectionProps> = ({
 					max={100}
 					onChange={(val) => onPatch({ chat_history_limit: val })}
 				/>
+
+				<ClampedNumberField
+					id="input-context-tokens-sys"
+					label="Max context tokens"
+					value={settings.max_context_tokens ?? 32768}
+					min={2048}
+					max={2000000}
+					onChange={(val) => onPatch({ max_context_tokens: val })}
+				/>
+
+				<ClampedNumberField
+					id="input-daily-token-limit-sys"
+					label="Daily token limit (0 = off)"
+					value={settings.daily_token_limit_per_chat ?? 0}
+					min={0}
+					max={100000000}
+					onChange={(val) => onPatch({ daily_token_limit_per_chat: val })}
+				/>
 			</div>
 
 			<div className="divide-y divide-border/60">
@@ -215,6 +233,12 @@ const EngineSettingsSection: FC<EngineSettingsSectionProps> = ({
 					title="URL reader"
 					checked={settings.enable_fetch_url ?? true}
 					onCheckedChange={(val) => onPatch({ enable_fetch_url: val })}
+				/>
+				<ToggleRow
+					id="toggle-prompt-cache-key"
+					title="Prompt cache key"
+					checked={settings.enable_prompt_cache_key ?? false}
+					onCheckedChange={(val) => onPatch({ enable_prompt_cache_key: val })}
 				/>
 			</div>
 		</div>
@@ -306,6 +330,7 @@ export const BotSettingsCard: FC = () => {
 	const [isLoading, setIsLoading] = useState(true);
 
 	const { isLoading: isSaving, execute: executeSave } = useAsyncAction();
+	const { isLoading: isReindexing, execute: executeReindex } = useAsyncAction();
 
 	const applySnapshot = useCallback((data: BotSettings) => {
 		setSavedSettings(data);
@@ -383,27 +408,48 @@ export const BotSettingsCard: FC = () => {
 							onPatch={handlePatch}
 						/>
 
-						<div className="flex items-center justify-end gap-1.5 border-t border-border/60 pt-4">
-							{hasChanges && (
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									onClick={() => setSettings(savedSettings)}
-									disabled={isSaving}
-									className="gap-1"
-								>
-									<RotateCcw className="h-3.5 w-3.5" />
-									<span>Reset</span>
-								</Button>
-							)}
+						<div className="flex items-center justify-between gap-1.5 border-t border-border/60 pt-4">
 							<Button
-								onClick={handleSaveSettings}
-								disabled={!hasChanges || isSaving}
+								type="button"
+								variant="ghost"
 								size="sm"
+								disabled={isReindexing}
+								onClick={() =>
+									executeReindex(
+										async () => {
+											const res = await api.memories.reindex();
+											toast.success(
+												`Reindexed ${res.reindexed} memories${res.remaining > 0 ? " (continuing in background)" : ""}.`,
+											);
+										},
+										{ errorMessage: "Reindex failed" },
+									)
+								}
 							>
-								{isSaving ? "Saving" : "Save"}
+								{isReindexing ? "Reindexing..." : "Reindex memories"}
 							</Button>
+							<div className="flex items-center gap-1.5">
+								{hasChanges && (
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										onClick={() => setSettings(savedSettings)}
+										disabled={isSaving}
+										className="gap-1"
+									>
+										<RotateCcw className="h-3.5 w-3.5" />
+										<span>Reset</span>
+									</Button>
+								)}
+								<Button
+									onClick={handleSaveSettings}
+									disabled={!hasChanges || isSaving}
+									size="sm"
+								>
+									{isSaving ? "Saving" : "Save"}
+								</Button>
+							</div>
 						</div>
 					</>
 				)}

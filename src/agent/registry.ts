@@ -1,6 +1,7 @@
 import logger from "../utils/logger";
 import { bashExecutionTool, codeExecutionTool } from "./tools/codeExecution";
 import { fetchUrlTool } from "./tools/fetchUrl";
+import { saveMemoryTool } from "./tools/memoryTool";
 import {
 	editWorkspaceFileTool,
 	listWorkspaceFilesTool,
@@ -23,6 +24,7 @@ class ToolRegistry {
 	constructor(preloadDefaults = false) {
 		if (preloadDefaults) {
 			this.tools.set("fetch_url", fetchUrlTool);
+			this.tools.set("save_memory", saveMemoryTool);
 			this.tools.set("execute_code", codeExecutionTool);
 			this.tools.set("execute_bash", bashExecutionTool);
 			this.tools.set("list_workspace_files", listWorkspaceFilesTool);
@@ -97,17 +99,12 @@ class ToolRegistry {
 		return Boolean(this.getTool(name)?.mutatesState);
 	}
 
-	public getFunctionDeclarations(options?: {
-		includeWorkspaceTools?: boolean;
-	}): FunctionDeclaration[] {
-		const includeWorkspace = options?.includeWorkspaceTools ?? true;
-		return this.getAllTools()
-			.filter((t) => includeWorkspace || t.category !== "workspace")
-			.map((t) => ({
-				name: t.name,
-				description: t.description,
-				parameters: t.parameters,
-			}));
+	public getFunctionDeclarations(): FunctionDeclaration[] {
+		return this.getAllTools().map((t) => ({
+			name: t.name,
+			description: t.description,
+			parameters: t.parameters,
+		}));
 	}
 
 	public async executeTool(

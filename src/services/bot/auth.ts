@@ -52,24 +52,6 @@ async function handleUnauthorizedGroup(
 	setTimeout(() => leavingChats.delete(chatIdStr), 60000);
 }
 
-export function triggerPeriodicRetentionCleanup(chatIdStr: string): void {
-	const retentionCount = Repository.getMessageCount(chatIdStr);
-	if (retentionCount <= 0 || retentionCount % 100 !== 0) return;
-
-	void Promise.resolve().then(() => {
-		try {
-			const pruned = Repository.pruneOldMessages(chatIdStr, 7);
-			if (pruned > 0) {
-				logger.info(
-					`[Retention] Pruned ${pruned} old messages from chat ${chatIdStr}`,
-				);
-			}
-		} catch (err) {
-			logger.error("[Retention] Error pruning old messages:", err);
-		}
-	});
-}
-
 export function checkBotWritePermission(
 	botMember: { status: string; can_send_messages?: boolean },
 	permissions?: { can_send_messages?: boolean },

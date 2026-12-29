@@ -11,6 +11,55 @@ import type {
 } from "./types";
 
 const BOT_SENDER_TAG = "ket.ai (assistant)";
+const MAX_ANCHORED_CHATS = 500;
+const historyAnchors = new Map<string, number>();
+
+function setHistoryAnchor(chatId: string, messageId: number): void {
+	historyAnchors.set(chatId, messageId);
+	if (historyAnchors.size > MAX_ANCHORED_CHATS) {
+		const oldestKey = historyAnchors.keys().next().value;
+		if (oldestKey) historyAnchors.delete(oldestKey);
+	}
+}
+
+/**
+ * Selects the prior-history slice anchored to a stable starting `message_id`
+ * per chat so consecutive turns remain strictly append-only (preserving KV
+ * prefix cache on conversation history). Only advances the anchor by ~50% in
+ * one jump when the anchored slice exceeds `maxPrior`.
+ */
+function resolveAnchoredHistorySubset(
+	chatId: string | undefined,
+	history: MessageRow[],
+	maxPrior: number,
+): MessageRow[] {
+	if (history.length <= 1) return [];
+	const prior = history.slice(0, history.length - 1);
+	if (!chatId || prior.length <= maxPrior) {
+		const firstId = prior[0]?.message_id;
+		if (chatId && firstId !== undefined && !historyAnchors.has(chatId)) {
+			setHistoryAnchor(chatId, firstId);
+		}
+		return prior.slice(-maxPrior);
+	}
+
+	const anchorId = historyAnchors.get(chatId);
+	let startIdx =
+		anchorId !== undefined
+			? prior.findIndex((m) => m.message_id >= anchorId)
+			: -1;
+
+	if (startIdx === -1 || prior.length - startIdx > maxPrior) {
+		const targetKeep = Math.max(2, Math.floor(maxPrior * 0.6));
+		startIdx = Math.max(0, prior.length - targetKeep);
+		const newAnchor = prior[startIdx]?.message_id;
+		if (newAnchor !== undefined) {
+			setHistoryAnchor(chatId, newAnchor);
+		}
+	}
+
+	return prior.slice(startIdx);
+}
 
 function formatUserSenderTag(
 	name?: string | null,
@@ -194,7 +243,7 @@ function buildSpontaneousMessages(
 	return [
 		{
 			role: "user",
-			content: `${transcript}Observe the ongoing chat above and chime in naturally with a short, witty, or helpful spontaneous comment as ket.ai in the same language as the chat.`,
+			content: `${transcript}Observe the ongoing chat above and chime in naturally with a short, fitting spontaneous comment in your active persona and the same language as the chat.`,
 		},
 	];
 }
@@ -230,10 +279,11 @@ export function buildConversationalMessages(
 	}
 
 	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
-	const historySubset =
-		history.length > 1
-			? history.slice(0, history.length - 1).slice(-maxPrior)
-			: [];
+	const historySubset = resolveAnchoredHistorySubset(
+		options.chatId,
+		history,
+		maxPrior,
+	);
 
 	for (const [userMsg, botMsg] of extractBotExchangePairs(
 		historySubset,
@@ -298,7 +348,11 @@ function formatBackgroundChatSection(
 		msgMap.set(m.message_id, m);
 	}
 	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
-	const historySubset = history.slice(0, -1).slice(-maxPrior);
+	const historySubset = resolveAnchoredHistorySubset(
+		options.chatId,
+		history,
+		maxPrior,
+	);
 	const pairedIds = new Set(
 		extractBotExchangePairs(historySubset, msgMap)
 			.flat()

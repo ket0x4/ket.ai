@@ -9,6 +9,8 @@ import type { ToolExecutionContext } from "./types";
 export interface ToolExecutionOptions {
 	chatId?: string;
 	sessionId?: string;
+	userId?: number;
+	userName?: string;
 	traceId?: string;
 	signal?: AbortSignal;
 	onEvent?: AgentEventHandler;
@@ -101,6 +103,8 @@ export async function executeFunctionCallsInParallel(
 	const baseContext: ToolExecutionContext = {
 		chatId: options.chatId,
 		sessionId: options.sessionId || options.chatId || "default",
+		userId: options.userId,
+		userName: options.userName,
 		step,
 		traceId: options.traceId,
 		signal: options.signal,

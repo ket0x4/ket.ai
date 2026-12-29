@@ -10,6 +10,7 @@ const COMPACTED_MARKER = "[...compacted...]";
 const DEFAULT_CHARS_PER_TOKEN = 3.6;
 const IMAGE_TOKEN_ESTIMATE = 1024;
 const SAFETY_MARGIN_TOKENS = 256;
+const COMPACT_HIGH_WATER_RATIO = 0.75;
 
 const TRUNCATED_RESULT_FIELDS = [
 	"stdout",
@@ -242,20 +243,38 @@ export function fitMessagesToContextWindow(
 		options.tools,
 	);
 
+	// Preserve 100% append-only prefix for KV caching while comfortably below
+	// the high-water mark (75% of input token budget and char fallback).
+	const initialSize = estimatePayloadSize(messages, staticChars);
+	const initialTokens = estimateTokens(
+		initialSize.totalChars,
+		initialSize.mediaCount,
+		ratio,
+	);
+	const highWaterTokens = Math.floor(
+		inputTokenBudget * COMPACT_HIGH_WATER_RATIO,
+	);
+	if (
+		initialTokens <= highWaterTokens &&
+		initialSize.totalChars <= options.maxCharsFallback
+	) {
+		return {
+			messages,
+			estimatedTokens: initialTokens,
+			totalChars: initialSize.totalChars,
+			mediaCount: initialSize.mediaCount,
+			droppedTurns: 0,
+		};
+	}
+
 	let working = [...messages];
 
-	// Stage 1: Always compact older tool results
+	// Stage 1: Compact older tool results (and older text if over budget)
 	if (working.length > COMPACT_KEEP_RECENT_TURNS + 1) {
 		const cutoff = Math.max(1, working.length - COMPACT_KEEP_RECENT_TURNS);
-		const preSize = estimatePayloadSize(working, staticChars);
-		const preTokens = estimateTokens(
-			preSize.totalChars,
-			preSize.mediaCount,
-			ratio,
-		);
 		const shrinkText =
-			preSize.totalChars > options.maxCharsFallback ||
-			preTokens > inputTokenBudget;
+			initialSize.totalChars > options.maxCharsFallback ||
+			initialTokens > inputTokenBudget;
 		for (let i = 0; i < cutoff; i++) {
 			const msg = working[i];
 			if (msg) working[i] = compactMessage(msg, shrinkText);

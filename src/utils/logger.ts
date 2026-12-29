@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { IS_TEST } from "../config/env.js";
-import { CONFIG } from "../config/index.js";
 import {
 	formatArgs,
 	formatConsoleLine,
@@ -12,9 +11,16 @@ import { LOG_LEVEL_SEVERITY } from "./log/levels";
 import { RotatingFileSink } from "./log/sink";
 import type { LogLevel } from "./log/types";
 
+interface LoggerConfigProvider {
+	LOG_LEVEL: LogLevel;
+	LOG_DIR: string;
+	LOG_MAX_SIZE_MB: number;
+}
+
 class Logger {
-	private readonly appSink: RotatingFileSink;
-	private readonly errorSink: RotatingFileSink;
+	private appSink: RotatingFileSink | null = null;
+	private errorSink: RotatingFileSink | null = null;
+	private configProvider: (() => LoggerConfigProvider) | null = null;
 	private readonly isTestEnv: boolean;
 	private appBuffer: string[] = [];
 	private errorBuffer: string[] = [];
@@ -22,18 +28,47 @@ class Logger {
 
 	constructor() {
 		this.isTestEnv = IS_TEST;
+	}
 
-		const logDir = path.resolve(process.cwd(), CONFIG.LOG_DIR);
-		if (!fs.existsSync(logDir)) {
-			fs.mkdirSync(logDir, { recursive: true });
+	/**
+	 * Binds runtime config lazily so importing `logger` in standalone scripts or
+	 * utilities never forces `config.json` validation.
+	 */
+	public bindConfig(provider: () => LoggerConfigProvider): void {
+		this.configProvider = provider;
+		this.ensureSinks();
+	}
+
+	private getLevel(): LogLevel {
+		try {
+			return this.configProvider?.().LOG_LEVEL ?? "info";
+		} catch {
+			return "info";
 		}
+	}
 
-		const maxBytes = CONFIG.LOG_MAX_SIZE_MB * 1024 * 1024;
-		this.appSink = new RotatingFileSink(path.join(logDir, "app.log"), maxBytes);
-		this.errorSink = new RotatingFileSink(
-			path.join(logDir, "error.log"),
-			maxBytes,
-		);
+	private ensureSinks(): void {
+		if (this.appSink && this.errorSink) return;
+		const cfg = this.configProvider?.();
+		const logDirRel = cfg?.LOG_DIR || "logs";
+		const maxMb = cfg?.LOG_MAX_SIZE_MB || 5;
+		try {
+			const logDir = path.resolve(process.cwd(), logDirRel);
+			if (!fs.existsSync(logDir)) {
+				fs.mkdirSync(logDir, { recursive: true });
+			}
+			const maxBytes = maxMb * 1024 * 1024;
+			this.appSink = new RotatingFileSink(
+				path.join(logDir, "app.log"),
+				maxBytes,
+			);
+			this.errorSink = new RotatingFileSink(
+				path.join(logDir, "error.log"),
+				maxBytes,
+			);
+		} catch {
+			// Fallback to console-only logging if filesystem is unavailable
+		}
 	}
 
 	private drain(): { app: string[]; error: string[] } {
@@ -53,21 +88,23 @@ class Logger {
 	/** Flushes buffered lines without blocking the event loop. */
 	public flush(): void {
 		this.flushScheduled = false;
+		this.ensureSinks();
 		const { app, error } = this.drain();
-		this.appSink.write(app, false);
-		this.errorSink.write(error, false);
+		this.appSink?.write(app, false);
+		this.errorSink?.write(error, false);
 	}
 
 	/** Synchronously flushes buffers; use during shutdown to avoid losing logs. */
 	public flushSync(): void {
 		this.flushScheduled = false;
+		this.ensureSinks();
 		const { app, error } = this.drain();
-		this.appSink.write(app, true);
-		this.errorSink.write(error, true);
+		this.appSink?.write(app, true);
+		this.errorSink?.write(error, true);
 	}
 
 	public log(level: LogLevel, message: string, ...args: unknown[]): void {
-		if (LOG_LEVEL_SEVERITY[level] < LOG_LEVEL_SEVERITY[CONFIG.LOG_LEVEL]) {
+		if (LOG_LEVEL_SEVERITY[level] < LOG_LEVEL_SEVERITY[this.getLevel()]) {
 			return;
 		}
 
@@ -84,11 +121,14 @@ class Logger {
 			console.log(consoleLine);
 		}
 
+		if (!this.configProvider) return;
+		this.ensureSinks();
+
 		const fileLine = formatFileLine(level, timestamp, fullText);
 		if (this.isTestEnv) {
-			this.appSink.write([fileLine], true);
+			this.appSink?.write([fileLine], true);
 			if (level === "warn" || level === "error") {
-				this.errorSink.write([fileLine], true);
+				this.errorSink?.write([fileLine], true);
 			}
 			return;
 		}

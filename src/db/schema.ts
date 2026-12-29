@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { foldTurkishText } from "../utils/text";
 
 /**
  * Creates the current schema. Idempotent: safe to run on every startup.
@@ -78,7 +79,10 @@ export function createSchema(db: Database): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       chat_id TEXT NOT NULL,
       content TEXT NOT NULL,
+      search_content TEXT NOT NULL DEFAULT '',
       embedding BLOB,
+      embedding_model TEXT,
+      embedding_dim INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       user_id INTEGER,
@@ -89,6 +93,26 @@ export function createSchema(db: Database): void {
       FOREIGN KEY(chat_id) REFERENCES chats(chat_id) ON DELETE CASCADE
     ) STRICT;
   `);
+
+	// Idempotent column additions for existing databases
+	const memCols = new Set(
+		(
+			db.prepare("PRAGMA table_info(memories)").all() as Array<{
+				name: string;
+			}>
+		).map((c) => c.name),
+	);
+	if (!memCols.has("search_content")) {
+		db.run(
+			"ALTER TABLE memories ADD COLUMN search_content TEXT NOT NULL DEFAULT ''",
+		);
+	}
+	if (!memCols.has("embedding_model")) {
+		db.run("ALTER TABLE memories ADD COLUMN embedding_model TEXT");
+	}
+	if (!memCols.has("embedding_dim")) {
+		db.run("ALTER TABLE memories ADD COLUMN embedding_dim INTEGER");
+	}
 
 	db.run(`
     CREATE INDEX IF NOT EXISTS idx_memories_chat_created
@@ -107,30 +131,94 @@ export function createSchema(db: Database): void {
     ON memories(user_id, created_at DESC);
   `);
 
+	// Upgrade legacy 1-column memories_fts (missing search_content) seamlessly
+	const ftsCols = new Set(
+		(
+			db.prepare("PRAGMA table_info(memories_fts)").all() as Array<{
+				name: string;
+			}>
+		).map((c) => c.name),
+	);
+	let needsFtsRebuild = false;
+	if (ftsCols.size > 0 && !ftsCols.has("search_content")) {
+		db.run("DROP TABLE IF EXISTS memories_fts;");
+		needsFtsRebuild = true;
+	}
+
 	db.run(`
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
       content,
+      search_content,
       content='memories',
       content_rowid='id',
-      tokenize='unicode61'
+      tokenize='unicode61 remove_diacritics 2'
     );
   `);
 
+	db.run("DROP TRIGGER IF EXISTS trg_memories_ai;");
+	db.run("DROP TRIGGER IF EXISTS trg_memories_ad;");
+	db.run("DROP TRIGGER IF EXISTS trg_memories_au;");
+
 	db.run(`
-    CREATE TRIGGER IF NOT EXISTS trg_memories_ai AFTER INSERT ON memories BEGIN
-      INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+    CREATE TRIGGER trg_memories_ai AFTER INSERT ON memories BEGIN
+      INSERT INTO memories_fts(rowid, content, search_content)
+      VALUES (new.id, new.content, new.search_content);
     END;
   `);
 	db.run(`
-    CREATE TRIGGER IF NOT EXISTS trg_memories_ad AFTER DELETE ON memories BEGIN
-      INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.id, old.content);
+    CREATE TRIGGER trg_memories_ad AFTER DELETE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, content, search_content)
+      VALUES('delete', old.id, old.content, old.search_content);
     END;
   `);
 	db.run(`
-    CREATE TRIGGER IF NOT EXISTS trg_memories_au AFTER UPDATE ON memories BEGIN
-      INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.id, old.content);
-      INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+    CREATE TRIGGER trg_memories_au AFTER UPDATE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, content, search_content)
+      VALUES('delete', old.id, old.content, old.search_content);
+      INSERT INTO memories_fts(rowid, content, search_content)
+      VALUES (new.id, new.content, new.search_content);
     END;
+  `);
+
+	// Backfill search_content for existing rows with empty search_content
+	const unindexedRows = db
+		.prepare(
+			"SELECT id, content FROM memories WHERE search_content = '' AND content != ''",
+		)
+		.all() as Array<{ id: number; content: string }>;
+	if (unindexedRows.length > 0) {
+		const updateSearch = db.prepare(
+			"UPDATE memories SET search_content = ? WHERE id = ?",
+		);
+		const backfillTx = db.transaction(() => {
+			for (const row of unindexedRows) {
+				updateSearch.run(foldTurkishText(row.content), row.id);
+			}
+		});
+		backfillTx();
+		needsFtsRebuild = true;
+	}
+	if (needsFtsRebuild) {
+		db.run("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');");
+	}
+
+	db.run(`
+    CREATE TABLE IF NOT EXISTS memories_vec_meta (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      model TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+  `);
+
+	db.run(`
+    CREATE TABLE IF NOT EXISTS chat_job_state (
+      chat_id TEXT PRIMARY KEY,
+      last_extracted_msg_id INTEGER NOT NULL DEFAULT 0,
+      memories_since_consolidation INTEGER NOT NULL DEFAULT 0,
+      last_topic_msg_id INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
   `);
 
 	db.run(`

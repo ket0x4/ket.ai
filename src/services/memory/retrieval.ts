@@ -5,15 +5,16 @@ import {
 	Repository,
 } from "../../db/repository";
 import logger from "../../utils/logger";
-import { dotProduct, normalizeVector } from "../../utils/vector";
+import { normalizeVector } from "../../utils/vector";
 import {
 	DEFAULT_SIMILARITY_THRESHOLD,
 	DEFAULT_TOP_K,
-	FTS_SCORE_BOOST,
 	PERSONAL_MEMORY_LIMIT,
+	PERSONAL_MEMORY_MIN_SIMILARITY,
+	RRF_K,
 } from "./constants";
 import { generateEmbedding } from "./embedding";
-import { expandContextualQuery } from "./queryExpansion";
+import { expandContextualQuery, isAnaphoricQuery } from "./queryExpansion";
 
 export interface RetrievedMemory {
 	text: string;
@@ -28,132 +29,180 @@ interface QueryMemoriesOptions {
 	threshold?: number;
 }
 
-interface ScoredMemory {
-	id: number;
-	text: string;
-	category: MemoryCategory;
-	userId: number | null;
+interface ScoredCandidate {
+	memory: MemoryItem;
 	cosSim: number;
-	score: number;
-	rankScore: number;
-	ftsRank?: number;
+	rrfScore: number;
+	hasDense: boolean;
+	hasFts: boolean;
 	passedThreshold: boolean;
 }
 
-function resolveChatMemories(
-	chatId: string,
-	senderUserId?: number,
-): MemoryItem[] {
-	const allMemories = [...Repository.getMemories(chatId)];
+const TRIVIAL_QUERY_REGEX =
+	/^(?:ok|okay|k|kk|tamam|tmm|evet|hayir|hayır|yok|var|olur|peki|aynen|haha+|hehe+|sjsj+|lol|lmao|xd+|selam|slm|merhaba|mrb|sa|as|hey|hi|yo|eyw|eyvallah|tesekkurler|teşekkürler|sagol|sağol|thanks|thx|ty|np|gg|wp|nice|cool|bruh|oha|lan|valla|harbi)[\s!?.]*$/i;
 
-	if (senderUserId) {
-		const existingIds = new Set(allMemories.map((memory) => memory.id));
-		for (const personal of Repository.getUserAllMemories(senderUserId)) {
-			if (!existingIds.has(personal.id)) {
-				existingIds.add(personal.id);
-				allMemories.push(personal);
-			}
-		}
-	}
-
-	return allMemories.filter(
-		(memory) => !memory.userId || !Repository.isUserOptedOut(memory.userId),
-	);
+function isTrivialQuery(query: string): boolean {
+	if (isAnaphoricQuery(query)) return false;
+	if (query.length < 4) return true;
+	return TRIVIAL_QUERY_REGEX.test(query);
 }
 
-function hybridScore(
-	cosSim: number,
+function recencyBonus(
 	createdAt: number,
 	category: MemoryCategory,
 	now: number,
 ): number {
-	const ageInDays = Math.max(0, (now - createdAt) / 86400);
+	const ageDays = Math.max(0, (now - createdAt) / 86400);
+	if (category === "TEMPORARY") return 0.004 * Math.exp(-0.25 * ageDays);
+	if (category === "DYNAMIC") return 0.002 * Math.exp(-0.05 * ageDays);
+	return 0.0005 * Math.exp(-0.01 * ageDays);
+}
 
-	if (category === "TEMPORARY") {
-		return 0.7 * cosSim + 0.3 * Math.exp(-0.25 * ageInDays);
+function collectDenseRanks(
+	chatId: string,
+	senderUserId: number | undefined,
+	normQuery: Float32Array | null,
+): Map<number, { rank: number; cosSim: number }> {
+	const map = new Map<number, { rank: number; cosSim: number }>();
+	if (!normQuery) return map;
+
+	const chatHits = Repository.searchChatMemoriesVec(chatId, normQuery, 25);
+	const profileHits =
+		typeof senderUserId === "number" && senderUserId > 0
+			? Repository.searchUserProfileMemoriesVec(senderUserId, normQuery, 10)
+			: [];
+
+	// Merge hits by best (lowest) cosine distance
+	const bestDistance = new Map<number, number>();
+	for (const hit of [...chatHits, ...profileHits]) {
+		const prev = bestDistance.get(hit.memoryId);
+		if (prev === undefined || hit.distance < prev) {
+			bestDistance.set(hit.memoryId, hit.distance);
+		}
 	}
-	if (category === "DYNAMIC") {
-		return 0.85 * cosSim + 0.15 * Math.exp(-0.05 * ageInDays);
+
+	const sorted = [...bestDistance.entries()].sort((a, b) => a[1] - b[1]);
+	sorted.forEach(([id, distance], index) => {
+		const cosSim = Math.max(-1, Math.min(1, 1 - distance));
+		map.set(id, { rank: index + 1, cosSim });
+	});
+	return map;
+}
+
+function collectFtsRanks(
+	chatId: string,
+	senderUserId: number | undefined,
+	enrichedQuery: string,
+): Map<number, number> {
+	const map = new Map<number, number>();
+	const chatHits = Repository.searchMemoriesFTS(chatId, enrichedQuery, 20);
+	const profileHits =
+		typeof senderUserId === "number" && senderUserId > 0
+			? Repository.searchUserProfileMemoriesFTS(senderUserId, enrichedQuery, 10)
+			: [];
+
+	let rank = 1;
+	for (const hit of [...chatHits, ...profileHits]) {
+		if (!map.has(hit.id)) {
+			map.set(hit.id, rank++);
+		}
 	}
-	return Math.max(cosSim, 0.95 * cosSim + 0.05 * Math.exp(-0.01 * ageInDays));
+	return map;
+}
+
+function isCandidateAllowed(
+	memory: MemoryItem,
+	chatId: string,
+	now: number,
+): boolean {
+	if (memory.expiresAt !== null && memory.expiresAt <= now) return false;
+	if (memory.userId && Repository.isUserOptedOut(memory.userId)) return false;
+	// Cross-chat isolation: only PROFILE memories may cross chat boundaries.
+	if (
+		memory.chatId &&
+		memory.chatId !== chatId &&
+		memory.category !== "PROFILE"
+	) {
+		return false;
+	}
+	return true;
 }
 
 function scoreCandidates(
-	memories: MemoryItem[],
-	normQuery: Float32Array | null,
-	ftsRankMap: Map<number, number>,
+	candidates: MemoryItem[],
+	chatId: string,
+	denseRanks: Map<number, { rank: number; cosSim: number }>,
+	ftsRanks: Map<number, number>,
+	hasDenseQuery: boolean,
 	threshold: number,
 	now: number,
-): ScoredMemory[] {
-	return memories
-		.map((memory): ScoredMemory => {
-			const ftsRank = ftsRankMap.get(memory.id);
+): ScoredCandidate[] {
+	const scored: ScoredCandidate[] = [];
 
-			if (!normQuery || memory.embedding.length === 0) {
-				return {
-					id: memory.id,
-					text: memory.text,
-					category: memory.category,
-					userId: memory.userId,
-					cosSim: 0,
-					score: -1,
-					rankScore: -1 + (ftsRank !== undefined ? FTS_SCORE_BOOST : 0),
-					ftsRank,
-					passedThreshold: false,
-				};
-			}
+	for (const memory of candidates) {
+		if (!isCandidateAllowed(memory, chatId, now)) continue;
 
-			// Stored embeddings are normalized before insertion.
-			const cosSim = dotProduct(normQuery, memory.embedding);
-			const score = hybridScore(cosSim, memory.createdAt, memory.category, now);
-			const passedDense = score >= threshold;
-			const passedSparse =
-				ftsRank !== undefined && (score >= threshold - 0.15 || cosSim >= 0.4);
+		const dense = denseRanks.get(memory.id);
+		const ftsRank = ftsRanks.get(memory.id);
+		const cosSim = dense?.cosSim ?? 0;
 
-			return {
-				id: memory.id,
-				text: memory.text,
-				category: memory.category,
-				userId: memory.userId,
-				cosSim,
-				score,
-				rankScore: score + (ftsRank !== undefined ? FTS_SCORE_BOOST : 0),
-				ftsRank,
-				passedThreshold: passedDense || passedSparse,
-			};
-		})
-		.sort((a, b) => b.rankScore - a.rankScore);
+		const denseRrf = dense ? 1 / (RRF_K + dense.rank) : 0;
+		const ftsRrf = ftsRank ? 1 / (RRF_K + ftsRank) : 0;
+		const rrfScore =
+			denseRrf + ftsRrf + recencyBonus(memory.createdAt, memory.category, now);
+
+		// When dense search is unavailable (embedding failure or model reindex),
+		// allow FTS hits to pass through cleanly.
+		const passedThreshold = !hasDenseQuery
+			? ftsRank !== undefined
+			: (dense !== undefined && cosSim >= threshold) ||
+				(ftsRank !== undefined &&
+					(dense === undefined || cosSim >= Math.max(0.35, threshold - 0.18)));
+
+		scored.push({
+			memory,
+			cosSim,
+			rrfScore,
+			hasDense: dense !== undefined,
+			hasFts: ftsRank !== undefined,
+			passedThreshold,
+		});
+	}
+
+	return scored.sort((a, b) => b.rrfScore - a.rrfScore);
 }
 
 function selectCandidates(
-	scored: ScoredMemory[],
+	scored: ScoredCandidate[],
 	senderUserId: number | undefined,
 	topK: number,
 ): RetrievedMemory[] {
 	const selectedIds = new Set<number>();
 	const retrieved: RetrievedMemory[] = [];
 
-	const add = (memory: ScoredMemory) => {
-		if (retrieved.length >= topK || selectedIds.has(memory.id)) return;
-		selectedIds.add(memory.id);
-		retrieved.push({ text: memory.text, userId: memory.userId });
+	const add = (item: ScoredCandidate) => {
+		if (retrieved.length >= topK || selectedIds.has(item.memory.id)) return;
+		selectedIds.add(item.memory.id);
+		retrieved.push({ text: item.memory.text, userId: item.memory.userId });
 	};
 
 	if (typeof senderUserId === "number" && senderUserId > 0) {
 		const personal = scored.filter(
-			(memory) =>
-				memory.userId === senderUserId &&
-				(memory.category === "PROFILE" ||
-					(memory.category === "DYNAMIC" && memory.passedThreshold)),
+			(item) =>
+				item.memory.userId === senderUserId &&
+				((item.memory.category === "PROFILE" &&
+					(item.passedThreshold ||
+						item.cosSim >= PERSONAL_MEMORY_MIN_SIMILARITY)) ||
+					(item.memory.category === "DYNAMIC" && item.passedThreshold)),
 		);
-		for (const memory of personal.slice(0, PERSONAL_MEMORY_LIMIT)) {
-			add(memory);
+		for (const item of personal.slice(0, PERSONAL_MEMORY_LIMIT)) {
+			add(item);
 		}
 	}
 
-	for (const memory of scored) {
+	for (const item of scored) {
 		if (retrieved.length >= topK) break;
-		if (memory.passedThreshold) add(memory);
+		if (item.passedThreshold) add(item);
 	}
 
 	return retrieved;
@@ -164,19 +213,16 @@ async function queryMemories(
 	query: string,
 	options: QueryMemoriesOptions,
 ): Promise<RetrievedMemory[]> {
-	Repository.pruneExpiredMemories(chatId);
-
 	const cleanQuery = query.trim();
-	if (!cleanQuery) return [];
-
-	const memories = resolveChatMemories(chatId, options.senderUserId);
-	if (memories.length === 0) return [];
+	if (!cleanQuery || isTrivialQuery(cleanQuery)) return [];
 
 	const enrichedQuery = expandContextualQuery(
 		cleanQuery,
 		options.history,
 		options.activeTopic,
 	);
+	if (!enrichedQuery) return [];
+
 	const queryEmbedding = await generateEmbedding(enrichedQuery);
 	if (queryEmbedding.length === 0) {
 		logger.warn(
@@ -186,20 +232,26 @@ async function queryMemories(
 
 	const normQuery =
 		queryEmbedding.length > 0 ? normalizeVector(queryEmbedding) : null;
+	const denseRanks = collectDenseRanks(chatId, options.senderUserId, normQuery);
+	const ftsRanks = collectFtsRanks(chatId, options.senderUserId, enrichedQuery);
+
+	const candidateIds = new Set<number>([
+		...denseRanks.keys(),
+		...ftsRanks.keys(),
+	]);
+	if (candidateIds.size === 0) return [];
+
+	const candidates = Repository.getMemoriesByIds([...candidateIds]);
 	const threshold = options.threshold ?? DEFAULT_SIMILARITY_THRESHOLD;
 	const topK = options.topK ?? DEFAULT_TOP_K;
 	const now = Math.floor(Date.now() / 1000);
 
-	const ftsResults = Repository.searchMemoriesFTS(chatId, cleanQuery, 25);
-	const ftsRankMap = new Map<number, number>();
-	ftsResults.forEach((result, index) => {
-		ftsRankMap.set(result.id, index + 1);
-	});
-
 	const scored = scoreCandidates(
-		memories,
-		normQuery,
-		ftsRankMap,
+		candidates,
+		chatId,
+		denseRanks,
+		ftsRanks,
+		normQuery !== null && denseRanks.size > 0,
 		threshold,
 		now,
 	);
@@ -220,7 +272,6 @@ export async function getRelevantMemories(
 		logger.debug(
 			`[Memory RAG] Retrieved ${memories.length} memories for query: "${cleanQuery}"`,
 		);
-		logger.debug("[Memory RAG] Memories:", memories);
 	}
 	return memories;
 }

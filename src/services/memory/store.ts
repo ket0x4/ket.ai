@@ -1,27 +1,51 @@
-import {
-	type MemoryCategory,
-	type MemoryItem,
-	Repository,
-} from "../../db/repository";
+import { CONFIG } from "../../config";
+import { type MemoryCategory, Repository } from "../../db/repository";
 import logger from "../../utils/logger";
-import { dotProduct, normalizeVector } from "../../utils/vector";
+import { normalizeVector } from "../../utils/vector";
+import { jobManager } from "../jobs";
 import { consolidateMemories } from "./consolidation";
-import {
-	CONSOLIDATION_INTERVAL,
-	DUPLICATE_SIMILARITY,
-	MAX_TRACKED_CHATS,
-} from "./constants";
+import { CONSOLIDATION_INTERVAL, DUPLICATE_SIMILARITY } from "./constants";
 import { generateEmbedding } from "./embedding";
 
-const newMemoriesCount = new Map<string, number>();
+export interface ProcessMemoryResult {
+	status: "saved" | "duplicate" | "opted_out" | "invalid" | "error";
+	memoryId?: number;
+	reason?: string;
+}
 
-function isDuplicateMemory(
+// Per-chat write serialization queue to prevent concurrent check-then-insert
+// races from bypassing exact or semantic deduplication.
+const chatWriteQueues = new Map<string, Promise<unknown>>();
+
+function withChatMemoryWriteLock<T>(
+	chatId: string,
+	fn: () => Promise<T>,
+): Promise<T> {
+	const prev = chatWriteQueues.get(chatId) ?? Promise.resolve();
+	const next = prev.then(fn, fn);
+	const tracked = next.finally(() => {
+		if (chatWriteQueues.get(chatId) === tracked) {
+			chatWriteQueues.delete(chatId);
+		}
+	});
+	chatWriteQueues.set(chatId, tracked);
+	return next;
+}
+
+function isSemanticDuplicate(
+	chatId: string,
 	embedding: Float32Array,
-	existing: MemoryItem[],
 	newUserId?: number | null,
 ): boolean {
-	for (const memory of existing) {
-		if (!memory.embedding || memory.embedding.length === 0) continue;
+	const hits = Repository.searchChatMemoriesVec(chatId, embedding, 5);
+	const candidateIds = hits
+		.filter((h) => 1 - h.distance > DUPLICATE_SIMILARITY)
+		.map((h) => h.memoryId);
+
+	if (candidateIds.length === 0) return false;
+
+	const candidates = Repository.getMemoriesByIds(candidateIds);
+	for (const memory of candidates) {
 		if (
 			typeof newUserId === "number" &&
 			typeof memory.userId === "number" &&
@@ -29,54 +53,39 @@ function isDuplicateMemory(
 		) {
 			continue;
 		}
-		// Stored embeddings are normalized before insertion.
-		if (dotProduct(embedding, memory.embedding) > DUPLICATE_SIMILARITY) {
-			return true;
-		}
+		return true;
 	}
 	return false;
 }
 
-function handleConsolidationCounter(chatId: string): void {
-	const count = (newMemoriesCount.get(chatId) || 0) + 1;
+function scheduleConsolidationIfNeeded(chatId: string): void {
+	const count = Repository.incrementConsolidationCounter(chatId);
 	if (count >= CONSOLIDATION_INTERVAL) {
-		newMemoriesCount.set(chatId, 0);
-		consolidateMemories(chatId).catch((error) =>
-			logger.error("Memory consolidation error:", error),
-		);
-		return;
-	}
-
-	newMemoriesCount.set(chatId, count);
-	if (newMemoriesCount.size > MAX_TRACKED_CHATS) {
-		const firstKey = newMemoriesCount.keys().next().value;
-		if (firstKey) newMemoriesCount.delete(firstKey);
+		jobManager.enqueue(`consolidate:${chatId}`, async () => {
+			await consolidateMemories(chatId);
+		});
 	}
 }
 
-export async function processNewMemory(
+function checkOptOut(
 	chatId: string,
-	content: string,
-	options?: {
-		userId?: number | null;
-		category?: MemoryCategory;
-		ttlDays?: number | null;
-	},
-): Promise<void> {
-	const text = content?.trim();
-	if (!text || !chatId) return;
-	if (options?.userId === 0) return;
-
+	text: string,
+	options?: { userId?: number | null; username?: string | null },
+): boolean {
 	if (options?.userId && Repository.isUserOptedOut(options.userId)) {
 		logger.debug(
 			`[Memory Store] Skipped memory for opted-out user ${options.userId} in chat ${chatId}:`,
 			text,
 		);
-		return;
+		return true;
 	}
-
-	// Facts extracted from groups are stored as "name: fact"; honor opt-outs
-	// expressed through the username prefix as well as the numeric user ID.
+	if (options?.username && Repository.isUsernameOptedOut(options.username)) {
+		logger.debug(
+			`[Memory Store] Skipped memory for opted-out username "${options.username}" in chat ${chatId}:`,
+			text,
+		);
+		return true;
+	}
 	const colonIndex = text.indexOf(":");
 	if (colonIndex > 0) {
 		const prefix = text.slice(0, colonIndex).trim();
@@ -85,43 +94,73 @@ export async function processNewMemory(
 				`[Memory Store] Skipped memory for opted-out username "${prefix}" in chat ${chatId}:`,
 				text,
 			);
-			return;
+			return true;
 		}
 	}
+	return false;
+}
 
-	const existing = Repository.getMemories(chatId);
-	const normalizedText = text.toLowerCase();
-	if (
-		existing.some(
-			(memory) => memory.text.trim().toLowerCase() === normalizedText,
-		)
-	) {
-		logger.debug(
-			`[Memory Store] Skipped exact duplicate memory for chat ${chatId}:`,
-			text,
-		);
-		return;
+export async function processNewMemory(
+	chatId: string,
+	content: string,
+	options?: {
+		userId?: number | null;
+		username?: string | null;
+		category?: MemoryCategory;
+		ttlDays?: number | null;
+		embedding?: number[];
+	},
+): Promise<ProcessMemoryResult> {
+	const text = content?.trim();
+	if (!text || !chatId || options?.userId === 0) {
+		return { status: "invalid", reason: "Empty memory or invalid chat/user." };
 	}
 
-	const rawEmbedding = await generateEmbedding(text);
-	if (rawEmbedding.length === 0) {
-		logger.warn(
-			`[Memory Store] Skipped memory for chat ${chatId} due to embedding failure:`,
-			text,
-		);
-		return;
+	if (checkOptOut(chatId, text, options)) {
+		return { status: "opted_out", reason: "User has opted out of memory." };
 	}
 
-	const embedding = normalizeVector(rawEmbedding);
-	if (isDuplicateMemory(embedding, existing, options?.userId)) {
-		logger.debug(
-			`[Memory Store] Skipped semantically duplicate memory for chat ${chatId}:`,
-			text,
-		);
-		return;
-	}
+	return withChatMemoryWriteLock(chatId, async () => {
+		if (Repository.hasExactMemory(chatId, text)) {
+			logger.debug(
+				`[Memory Store] Skipped exact duplicate memory for chat ${chatId}:`,
+				text,
+			);
+			return { status: "duplicate", reason: "Exact duplicate memory exists." };
+		}
 
-	logger.info(`[Memory Store] Adding memory to chat ${chatId}:`, text);
-	Repository.addMemory(chatId, text, embedding, options);
-	handleConsolidationCounter(chatId);
+		const rawEmbedding =
+			options?.embedding && options.embedding.length > 0
+				? options.embedding
+				: await generateEmbedding(text);
+		if (rawEmbedding.length === 0) {
+			logger.warn(
+				`[Memory Store] Skipped memory for chat ${chatId} due to embedding failure:`,
+				text,
+			);
+			return { status: "error", reason: "Embedding service unavailable." };
+		}
+
+		const embedding = normalizeVector(rawEmbedding);
+		if (isSemanticDuplicate(chatId, embedding, options?.userId)) {
+			logger.debug(
+				`[Memory Store] Skipped semantically duplicate memory for chat ${chatId}:`,
+				text,
+			);
+			return {
+				status: "duplicate",
+				reason: "Semantically similar memory already exists.",
+			};
+		}
+
+		logger.info(`[Memory Store] Adding memory to chat ${chatId}:`, text);
+		const memoryId = Repository.addMemory(chatId, text, embedding, {
+			userId: options?.userId,
+			category: options?.category,
+			ttlDays: options?.ttlDays,
+			embeddingModel: CONFIG.OPENAI_EMBEDDING_MODEL,
+		});
+		scheduleConsolidationIfNeeded(chatId);
+		return { status: "saved", memoryId };
+	});
 }

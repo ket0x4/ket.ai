@@ -24,6 +24,8 @@
 	"max_tool_failures_per_tool": 3,
 	"agent_context_max_chars": 80000,
 	"max_context_tokens": 32768,
+	"enable_prompt_cache_key": false,
+	"daily_token_limit_per_chat": 0,
 	"agent_timeout_ms": 180000,
 	"rate_limit_messages_per_minute": 20,
 	"rate_limit_generations_per_minute": 6,

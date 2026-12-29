@@ -13,7 +13,6 @@ import {
 	handleGroupAuth,
 	handlePrivateChatAuth,
 	syncChatTitles,
-	triggerPeriodicRetentionCleanup,
 } from "./auth";
 import { bot, botUsername, setBotUsername } from "./instance";
 import {
@@ -167,10 +166,6 @@ async function initBot() {
 				isBotReply: isSelf,
 				sentAt: msg.date,
 			});
-
-			if (!from.is_bot) {
-				triggerPeriodicRetentionCleanup(chatIdStr);
-			}
 
 			triggerBackgroundMediaPerception(
 				ctx,

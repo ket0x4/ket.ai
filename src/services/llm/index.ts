@@ -1,5 +1,5 @@
 import { runAgentLoop, toolRegistry } from "../../agent";
-import { hasWorkspaceFiles } from "../../agent/tools/workspaceTools";
+import { CONFIG } from "../../config";
 import type { MessageRow } from "../../db/repository";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
@@ -58,6 +58,55 @@ async function loadContextMemories(
 	});
 }
 
+function resolveChatPersona(
+	chatIdStr: string,
+	overridePrompt?: string,
+): { personaPrompt?: string; activePersonaId: string } {
+	if (overridePrompt !== undefined || !chatIdStr) {
+		return { personaPrompt: overridePrompt, activePersonaId: "default" };
+	}
+	const activePersona = Repository.getActivePersonaForChat(chatIdStr);
+	return {
+		personaPrompt: activePersona?.prompt,
+		activePersonaId: activePersona?.id || "default",
+	};
+}
+
+function resolveTargetSpeaker(
+	options: GenerateResponseOptions,
+	lastMsg: MessageRow | undefined,
+): { targetUserId?: number; targetUserName?: string } {
+	const isHumanLast = Boolean(lastMsg && !lastMsg.is_bot_reply);
+	return {
+		targetUserId:
+			options.targetMessage?.userId ??
+			(isHumanLast ? lastMsg?.user_id : undefined),
+		targetUserName:
+			options.targetMessage?.userName ??
+			(isHumanLast ? (lastMsg?.first_name ?? undefined) : undefined),
+	};
+}
+
+function checkDailyTokenBudget(
+	chatIdStr: string,
+	traceId: string,
+	isSpontaneous?: boolean,
+): string | null {
+	if (!chatIdStr || CONFIG.DAILY_TOKEN_LIMIT_PER_CHAT <= 0) return null;
+	const now = new Date();
+	const utcMidnight = Math.floor(
+		Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000,
+	);
+	const usedToday = Repository.getChatTokensUsedSince(chatIdStr, utcMidnight);
+	if (usedToday < CONFIG.DAILY_TOKEN_LIMIT_PER_CHAT) return null;
+	logger.warn(
+		`[LLM:${traceId}] Chat ${chatIdStr} exceeded daily token limit (${usedToday}/${CONFIG.DAILY_TOKEN_LIMIT_PER_CHAT}).`,
+	);
+	return isSpontaneous
+		? ""
+		: "Daily token limit reached for this chat. Try again tomorrow.";
+}
+
 async function generateResponse(
 	history: MessageRow[],
 	topicSummary: string | null,
@@ -74,21 +123,28 @@ async function generateResponse(
 			return options.fallbackEmpty;
 		}
 		const chatIdStr = options.chatId || history[0]?.chat_id?.toString() || "";
+		const budgetExceededReply = checkDailyTokenBudget(
+			chatIdStr,
+			traceId,
+			options.isSpontaneous,
+		);
+		if (budgetExceededReply !== null) {
+			return budgetExceededReply;
+		}
 		const lastMsg = history[history.length - 1];
 		const lastMessageText = resolveLastMessageText(
 			lastMsg,
 			options.mediaFallbackText,
 		);
 
-		let personaPrompt = options.personaPrompt;
-		if (personaPrompt === undefined && chatIdStr) {
-			const activePersona = Repository.getActivePersonaForChat(chatIdStr);
-			personaPrompt = activePersona?.prompt;
-		}
-
-		const targetUserId =
-			options.targetMessage?.userId ??
-			(lastMsg && !lastMsg.is_bot_reply ? lastMsg.user_id : undefined);
+		const { personaPrompt, activePersonaId } = resolveChatPersona(
+			chatIdStr,
+			options.personaPrompt,
+		);
+		const { targetUserId, targetUserName } = resolveTargetSpeaker(
+			options,
+			lastMsg,
+		);
 
 		const memories = await loadContextMemories(
 			chatIdStr,
@@ -113,24 +169,27 @@ async function generateResponse(
 			contextSections,
 		);
 
-		const initialWorkspaceUnlocked = Boolean(
-			options.document || (chatIdStr && hasWorkspaceFiles(chatIdStr)),
-		);
-		const isAgentic = enableTools && toolRegistry.count > 0;
+		const declarations = enableTools
+			? toolRegistry.getFunctionDeclarations()
+			: [];
+		const isAgentic = declarations.length > 0;
 		const agentConfig = {
-			systemInstruction: isAgentic
-				? undefined
-				: getSystemInstruction(personaPrompt),
-			personaPrompt,
+			systemInstruction: getSystemInstruction(
+				personaPrompt,
+				isAgentic ? declarations.map((t) => t.name) : undefined,
+			),
 			maxOutputTokens: resolveMaxOutputTokens(isAgentic),
-			dynamicWorkspaceTools: isAgentic,
-			initialWorkspaceUnlocked,
+			tools: isAgentic ? declarations : undefined,
+			promptCacheKey: chatIdStr
+				? `ket:${chatIdStr}:${activePersonaId}:${isAgentic ? "tools" : "plain"}`
+				: undefined,
 		};
 
 		const responseText = await runAgentLoop(messages, agentConfig, {
 			chatId: chatIdStr,
 			sessionId: chatIdStr,
 			userId: targetUserId,
+			userName: targetUserName,
 			traceId,
 			onEvent: options.onEvent,
 			signal: options.signal,

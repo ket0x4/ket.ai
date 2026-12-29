@@ -1,3 +1,4 @@
+import logger from "../utils/logger";
 import { loadConfig, persistConfig, readConfigJson } from "./load";
 import { MESSAGES, type Messages } from "./messages";
 import type { Config } from "./schema";
@@ -24,6 +25,8 @@ export const CONFIG: Config & { MESSAGES: Messages } = {
 	...config,
 	MESSAGES,
 };
+
+logger.bindConfig(() => CONFIG);
 
 export type { BotSettingsUpdate };
 

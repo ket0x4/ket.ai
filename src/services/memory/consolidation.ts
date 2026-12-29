@@ -1,54 +1,235 @@
-import { Repository } from "../../db/repository";
+import { CONFIG } from "../../config";
+import { type MemoryItem, Repository } from "../../db/repository";
 import logger from "../../utils/logger";
+import { normalizeVector } from "../../utils/vector";
 import { openAiProvider } from "../llm/openAiProvider";
-import { CONSOLIDATION_CHUNK_SIZE } from "./constants";
+import { CONSOLIDATION_CLUSTER_THRESHOLD } from "./constants";
+import { generateEmbeddingsBatch } from "./embedding";
 
-export async function consolidateMemories(chatId: string): Promise<void> {
-	const memories = Repository.getMemories(chatId);
-	if (memories.length < 10) return;
+const MAX_CLUSTER_SIZE = 10;
+const MAX_CLUSTERS_PER_RUN = 8;
 
-	logger.info(
-		`[Memory Consolidation] Analyzing ${memories.length} memories for chat ${chatId}.`,
+interface ConsolidationDecision {
+	deleteIds?: number[];
+	updates?: Array<{
+		keepId?: number;
+		content?: string;
+		mergeIds?: number[];
+	}>;
+}
+
+const CONSOLIDATION_SCHEMA: Record<string, unknown> = {
+	type: "OBJECT",
+	properties: {
+		deleteIds: {
+			type: "ARRAY",
+			items: { type: "INTEGER" },
+			description: "Memory IDs to delete (exact duplicates, spam, obsolete).",
+		},
+		updates: {
+			type: "ARRAY",
+			items: {
+				type: "OBJECT",
+				properties: {
+					keepId: { type: "INTEGER", description: "ID to update and keep." },
+					content: {
+						type: "STRING",
+						description: "Merged/updated concise fact text.",
+					},
+					mergeIds: {
+						type: "ARRAY",
+						items: { type: "INTEGER" },
+						description: "Redundant IDs absorbed into keepId and deleted.",
+					},
+				},
+				required: ["keepId", "content"],
+			},
+		},
+	},
+};
+
+function collectClusterMembers(
+	chatId: string,
+	seed: MemoryItem,
+	byId: Map<number, MemoryItem>,
+	visited: Set<number>,
+): MemoryItem[] {
+	const hits = Repository.searchChatMemoriesVec(
+		chatId,
+		seed.embedding,
+		MAX_CLUSTER_SIZE,
+	);
+	const members: MemoryItem[] = [];
+	const seedUser = seed.userId ?? 0;
+
+	for (const hit of hits) {
+		if (1 - hit.distance < CONSOLIDATION_CLUSTER_THRESHOLD) continue;
+		const member = byId.get(hit.memoryId);
+		if (!member || visited.has(member.id)) continue;
+		if ((member.userId ?? 0) !== seedUser) continue;
+		members.push(member);
+	}
+	return members;
+}
+
+/**
+ * Groups memories in a chat into similarity clusters (`>= 0.70`) using
+ * `sqlite-vec` KNN queries so consolidation compares related/conflicting facts
+ * regardless of when they were created, while skipping unrelated memories.
+ */
+function buildSimilarityClusters(
+	chatId: string,
+	memories: MemoryItem[],
+): MemoryItem[][] {
+	const byId = new Map<number, MemoryItem>(memories.map((m) => [m.id, m]));
+	const visited = new Set<number>();
+	const clusters: MemoryItem[][] = [];
+
+	for (const seed of memories) {
+		if (visited.has(seed.id) || seed.embedding.length === 0) continue;
+
+		const members = collectClusterMembers(chatId, seed, byId, visited);
+		if (members.length < 2) continue;
+
+		for (const m of members) visited.add(m.id);
+		clusters.push(members.slice(0, MAX_CLUSTER_SIZE));
+		if (clusters.length >= MAX_CLUSTERS_PER_RUN) break;
+	}
+
+	return clusters;
+}
+
+function collectAllowedDecisionOps(
+	allowedIds: Set<number>,
+	decision: ConsolidationDecision,
+): {
+	validUpdates: Array<{ keepId: number; content: string }>;
+	deleteIds: number[];
+} {
+	const toDelete = new Set<number>(
+		(decision.deleteIds ?? []).filter(
+			(id): id is number => typeof id === "number" && allowedIds.has(id),
+		),
+	);
+	const validUpdates: Array<{ keepId: number; content: string }> = [];
+
+	for (const u of decision.updates ?? []) {
+		const content = u.content?.trim();
+		if (typeof u.keepId !== "number" || !allowedIds.has(u.keepId) || !content) {
+			continue;
+		}
+		validUpdates.push({ keepId: u.keepId, content });
+		for (const mid of u.mergeIds ?? []) {
+			if (typeof mid === "number" && allowedIds.has(mid) && mid !== u.keepId) {
+				toDelete.add(mid);
+			}
+		}
+	}
+
+	for (const u of validUpdates) toDelete.delete(u.keepId);
+	return { validUpdates, deleteIds: [...toDelete] };
+}
+
+async function applyClusterDecision(
+	chatId: string,
+	cluster: MemoryItem[],
+	decision: ConsolidationDecision,
+): Promise<{ updated: number; deleted: number }> {
+	const allowedIds = new Set(cluster.map((m) => m.id));
+	const { validUpdates, deleteIds } = collectAllowedDecisionOps(
+		allowedIds,
+		decision,
 	);
 
-	for (
-		let offset = 0;
-		offset < memories.length;
-		offset += CONSOLIDATION_CHUNK_SIZE
-	) {
-		const chunk = memories.slice(offset, offset + CONSOLIDATION_CHUNK_SIZE);
-		const memoryListText = chunk
-			.map((memory) => `ID: ${memory.id} | ${memory.text}`)
+	let updated = 0;
+	if (validUpdates.length > 0) {
+		const embeddings = await generateEmbeddingsBatch(
+			validUpdates.map((u) => u.content),
+		);
+		for (let i = 0; i < validUpdates.length; i++) {
+			const u = validUpdates[i];
+			const rawEmb = embeddings[i];
+			if (!u || !rawEmb || rawEmb.length === 0) continue;
+			Repository.updateMemory(u.keepId, {
+				content: u.content,
+				embedding: normalizeVector(rawEmb),
+				embeddingModel: CONFIG.OPENAI_EMBEDDING_MODEL,
+			});
+			updated++;
+		}
+	}
+
+	const deleted = Repository.deleteMemoriesByIdsForChat(chatId, deleteIds);
+	return { updated, deleted };
+}
+
+/**
+ * Runs clustered consolidation on a chat's memories: finds high-similarity
+ * clusters via `sqlite-vec` and asks the LLM to merge contradictions/updates
+ * and delete redundant or obsolete facts, strictly constrained to `chatId`.
+ */
+export async function consolidateMemories(chatId: string): Promise<void> {
+	const memories = Repository.getMemories(chatId);
+	if (memories.length < 2) {
+		Repository.updateChatJobState(chatId, { memories_since_consolidation: 0 });
+		return;
+	}
+
+	const clusters = buildSimilarityClusters(chatId, memories);
+	if (clusters.length === 0) {
+		Repository.updateChatJobState(chatId, { memories_since_consolidation: 0 });
+		return;
+	}
+
+	let totalUpdated = 0;
+	let totalDeleted = 0;
+
+	for (const cluster of clusters) {
+		const listText = cluster
+			.sort((a, b) => a.createdAt - b.createdAt)
+			.map(
+				(m) =>
+					`ID:${m.id} (${new Date(m.createdAt * 1000).toISOString().slice(0, 10)}, ${m.category}): ${m.text}`,
+			)
 			.join("\n");
 
-		const prompt = `Review the following memory list.
-Find exact duplicates, resolved contradictions, or completely useless/spam facts.
-Return ONLY a JSON array of the integer IDs of memories that should be permanently DELETED. Return an empty array [] if all memories are important and distinct.
+		const prompt = `These memories in the same chat are semantically similar (ordered oldest to newest).
+- Delete exact duplicates, spam, or superseded facts (put in deleteIds).
+- If two or more facts describe the same topic with an update/contradiction, keep the newest ID in updates (with merged concise content) and list the absorbed IDs in mergeIds.
+- If all are distinct and useful, return {"deleteIds":[],"updates":[]}.
 
 Memories:
-${memoryListText}`;
+${listText}`;
 
 		try {
-			const idsToDelete = await openAiProvider.generateStructured<number[]>(
-				prompt,
-				{
-					type: "ARRAY",
-					items: { type: "INTEGER" },
-					description: "List of memory IDs to delete",
-				},
-				"You are an automated data maintenance service. Analyze stored memories and identify redundant or contradictory memory IDs for deletion. Return strictly JSON.",
-				undefined,
-				{ chatId, callType: "memory" },
-			);
-
-			if (Array.isArray(idsToDelete) && idsToDelete.length > 0) {
-				Repository.deleteMemoriesByIds(idsToDelete);
-				logger.info(
-					`[Memory Consolidation] Deleted ${idsToDelete.length} redundant/spam memories for chat ${chatId} in chunk [${offset}-${offset + chunk.length}].`,
+			const decision =
+				await openAiProvider.generateStructured<ConsolidationDecision>(
+					prompt,
+					CONSOLIDATION_SCHEMA,
+					"Consolidate similar memories by deleting duplicates and merging updates.",
+					undefined,
+					{ chatId, callType: "memory" },
 				);
+
+			if (decision && typeof decision === "object") {
+				const { updated, deleted } = await applyClusterDecision(
+					chatId,
+					cluster,
+					decision,
+				);
+				totalUpdated += updated;
+				totalDeleted += deleted;
 			}
 		} catch (error) {
 			logger.error(`[Memory Consolidation] Error for chat ${chatId}:`, error);
 		}
+	}
+
+	Repository.updateChatJobState(chatId, { memories_since_consolidation: 0 });
+
+	if (totalUpdated > 0 || totalDeleted > 0) {
+		logger.info(
+			`[Memory Consolidation] Chat ${chatId}: updated ${totalUpdated}, deleted ${totalDeleted} across ${clusters.length} cluster(s).`,
+		);
 	}
 }

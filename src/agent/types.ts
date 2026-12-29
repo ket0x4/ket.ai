@@ -36,6 +36,8 @@ export interface ToolProgressUpdate {
 export interface ToolExecutionContext {
 	chatId?: string;
 	sessionId?: string;
+	userId?: number;
+	userName?: string;
 	step?: number;
 	traceId?: string;
 	signal?: AbortSignal;
@@ -48,8 +50,6 @@ export interface ToolExecutionContext {
 export interface AgentTool<TArgs = any, TResult = any> {
 	name: string;
 	description: string;
-	/** Tool group used for session-sticky workspace gating ("core" by default). */
-	category?: "core" | "workspace";
 	/** True for tools that mutate workspace state or execute side-effectful code. */
 	mutatesState?: boolean;
 	parameters: {

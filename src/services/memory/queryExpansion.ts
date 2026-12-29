@@ -1,11 +1,20 @@
 import type { MessageRow } from "../../db/repository";
-import { cleanUserText } from "../../utils/text";
+import { cleanUserText, foldTurkishText } from "../../utils/text";
 
+// Matched against Turkish-folded ASCII text so word boundaries (`\b`) work
+// reliably for words like "şu", "şunu", "orası", "burası", "bahsettiği", "dediği".
 const ANAPHORIC_TRIGGERS =
-	/\b(?:o|onun|ona|onlar|orası|oraya|oradan|orada|burası|buraya|neredeydi|nerede|kimdi|kimin|neydi|nedir|ne zaman|hangisi|bu|bunu|bunun|buna|şu|şunu|bahsettiğin|bahsettiği|dediğin|dediği|bahsettiğimiz|what|where|who|when|which|it|that|there|they|him|her)\b/i;
+	/\b(?:o|onun|ona|onlar|orasi|oraya|oradan|orada|burasi|buraya|neredeydi|nerede|kim|kimdi|kimin|ne|neydi|nedir|ne zaman|hangisi|bu|bunu|bunun|buna|su|sunu|bahsettigin|bahsettigi|dedigin|dedigi|bahsettigimiz|what|where|who|when|which|it|that|there|they|him|her)\b/i;
+
+export function isAnaphoricQuery(query: string): boolean {
+	const folded = foldTurkishText(query.trim());
+	if (!folded) return false;
+	return ANAPHORIC_TRIGGERS.test(folded);
+}
 
 /**
- * Enriches a RAG retrieval query with recent conversational context if anaphora/pronouns or short questions are detected.
+ * Enriches a RAG retrieval query with recent conversational context if
+ * anaphora/pronouns or short contextual questions are detected.
  */
 export function expandContextualQuery(
 	query: string,
@@ -13,8 +22,7 @@ export function expandContextualQuery(
 	activeTopic?: string,
 ): string {
 	const cleanQuery = query.trim();
-	const isAnaphoric = ANAPHORIC_TRIGGERS.test(cleanQuery);
-	if (!isAnaphoric) {
+	if (!isAnaphoricQuery(cleanQuery)) {
 		return cleanQuery;
 	}
 

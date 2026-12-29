@@ -7,6 +7,7 @@ import {
 	getAudioMimeType,
 	isDownloadError,
 } from "../../utils/mediaDownloader";
+import { jobManager } from "../jobs";
 import { checkAndRunBackgroundMemoryExtraction } from "../memory/memoryWorker";
 import { describeImage, transcribeAudio } from "../perception/mediaPerception";
 
@@ -167,29 +168,25 @@ export function triggerBackgroundMediaPerception(
 	mediaInfo: ExtractedMediaInfo,
 ): void {
 	if (mediaInfo.voiceFileId) {
-		processBackgroundVoice(
-			ctx,
-			chatIdStr,
-			messageId,
-			mediaInfo.voiceFileId,
-			mediaInfo.voiceMimeType,
-		).catch((err) => {
-			logger.error(
-				`[Multimodal Perception] Voice background task error in chat ${chatIdStr}:`,
-				err,
+		const voiceFileId = mediaInfo.voiceFileId;
+		jobManager.enqueue(`media:voice:${chatIdStr}:${messageId}`, async () => {
+			await processBackgroundVoice(
+				ctx,
+				chatIdStr,
+				messageId,
+				voiceFileId,
+				mediaInfo.voiceMimeType,
 			);
 		});
 	} else if (mediaInfo.photoFileId) {
-		processBackgroundPhoto(
-			ctx,
-			chatIdStr,
-			messageId,
-			mediaInfo.photoFileId,
-			mediaInfo.textContent || undefined,
-		).catch((err) => {
-			logger.error(
-				`[Multimodal Perception] Photo background task error in chat ${chatIdStr}:`,
-				err,
+		const photoFileId = mediaInfo.photoFileId;
+		jobManager.enqueue(`media:photo:${chatIdStr}:${messageId}`, async () => {
+			await processBackgroundPhoto(
+				ctx,
+				chatIdStr,
+				messageId,
+				photoFileId,
+				mediaInfo.textContent || undefined,
 			);
 		});
 	}

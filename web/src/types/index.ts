@@ -123,6 +123,8 @@ export interface BotSettings {
 	chat_history_limit?: number;
 	max_agent_steps?: number;
 	max_context_tokens?: number;
+	enable_prompt_cache_key?: boolean;
+	daily_token_limit_per_chat?: number;
 	log_level?: string;
 	enable_code_execution?: boolean;
 	enable_fetch_url?: boolean;

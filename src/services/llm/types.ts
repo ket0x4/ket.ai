@@ -28,12 +28,15 @@ export interface ChatMessage {
 
 export interface LlmChatOptions {
 	tools?: FunctionDeclaration[];
+	toolChoice?: "auto" | "none";
 	maxTokens?: number;
 	signal?: AbortSignal;
 	responseFormat?: "text" | "json";
 	jsonSchema?: Record<string, unknown>;
 	systemInstruction?: string;
+	promptCacheKey?: string;
 	usageContext?: LlmUsageContext;
+	onTextDelta?: (accumulatedText: string) => void;
 }
 
 export interface LlmChatResult {

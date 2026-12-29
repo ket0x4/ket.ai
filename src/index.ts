@@ -1,17 +1,48 @@
 import { db } from "./db/index";
+import { Repository } from "./db/repository";
 import { startServer, stopServer } from "./server/index";
 import { startBot, stopBot } from "./services/bot/index";
+import { jobManager } from "./services/jobs";
+import { reindexStaleMemoriesBatch } from "./services/memory/reindex";
 import logger from "./utils/logger";
+
+const MESSAGE_RETENTION_DAYS = 7;
+
+function registerMaintenanceJobs(): void {
+	jobManager.registerMaintenanceTask("prune-expired-memories", () => {
+		Repository.pruneExpiredMemories();
+	});
+	jobManager.registerMaintenanceTask("prune-old-messages", () => {
+		const cutoff =
+			Math.floor(Date.now() / 1000) - MESSAGE_RETENTION_DAYS * 86400;
+		const deleted = Repository.pruneAllOldMessages(cutoff);
+		if (deleted > 0) {
+			logger.info(
+				`[Maintenance] Pruned ${deleted} message(s) older than ${MESSAGE_RETENTION_DAYS} days.`,
+			);
+		}
+	});
+	jobManager.registerMaintenanceTask("reindex-stale-embeddings", async () => {
+		await reindexStaleMemoriesBatch();
+	});
+}
 
 async function main() {
 	logger.info("[Main] Starting ket.ai...");
+	registerMaintenanceJobs();
+	jobManager.startMaintenanceLoop();
 	startServer();
 	await startBot();
 }
 
+let isShuttingDown = false;
+
 const shutdown = async () => {
+	if (isShuttingDown) return;
+	isShuttingDown = true;
+
 	logger.info(
-		"[Main] Received shutdown signal. Stopping bot, web server and closing database...",
+		"[Main] Received shutdown signal. Stopping bot, draining background jobs, and closing database...",
 	);
 	try {
 		stopServer();
@@ -25,12 +56,16 @@ const shutdown = async () => {
 		logger.error("[Main] Error stopping bot:", error);
 	}
 	try {
+		await jobManager.shutdown(10_000);
+	} catch (error) {
+		logger.error("[Main] Error draining background jobs:", error);
+	}
+	try {
 		db.close();
 		logger.info("[Main] Database closed successfully. Exiting.");
 	} catch (error) {
 		logger.error("[Main] Error closing database:", error);
 	}
-	// Persist any buffered log lines before exiting.
 	logger.flushSync();
 	process.exit(0);
 };

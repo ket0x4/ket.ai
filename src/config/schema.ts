@@ -85,6 +85,7 @@ function numberField(options: NumberFieldOptions): FieldMeta<number> {
 
 interface BooleanFieldOptions {
 	json: string;
+	default?: boolean;
 	updatable?: boolean;
 	exposed?: boolean;
 }
@@ -92,6 +93,7 @@ interface BooleanFieldOptions {
 function booleanField(options: BooleanFieldOptions): FieldMeta<boolean> {
 	return {
 		json: options.json,
+		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
 		coerce: (raw) => (typeof raw === "boolean" ? raw : undefined),
@@ -237,6 +239,20 @@ export const configSchema = {
 		default: 32768,
 		min: 2048,
 		max: 2_000_000,
+		integer: true,
+		updatable: true,
+		exposed: true,
+	}),
+	ENABLE_PROMPT_CACHE_KEY: booleanField({
+		json: "enable_prompt_cache_key",
+		default: false,
+		updatable: true,
+		exposed: true,
+	}),
+	DAILY_TOKEN_LIMIT_PER_CHAT: numberField({
+		json: "daily_token_limit_per_chat",
+		default: 0,
+		min: 0,
 		integer: true,
 		updatable: true,
 		exposed: true,
