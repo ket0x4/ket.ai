@@ -5,6 +5,8 @@ export interface FieldMeta<T> {
 	json: string;
 	/** Reads a value from config.json. undefined means missing or invalid. */
 	coerce: (raw: unknown) => T | undefined;
+	/** Optional default when the key is absent from config.json. */
+	default?: T;
 	/** Accepted by the owner settings update API. */
 	updatable?: boolean;
 	/** Included in the owner settings snapshot. */
@@ -15,6 +17,7 @@ export interface FieldMeta<T> {
 
 interface StringFieldOptions {
 	json: string;
+	default?: string;
 	updatable?: boolean;
 	exposed?: boolean;
 }
@@ -25,6 +28,7 @@ function stringField(options: StringFieldOptions): FieldMeta<string> {
 
 	return {
 		json: options.json,
+		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
 		coerce: read,
@@ -45,6 +49,7 @@ function stringListField(options: { json: string }): FieldMeta<string[]> {
 
 interface NumberFieldOptions {
 	json: string;
+	default?: number;
 	min?: number;
 	max?: number;
 	integer?: boolean;
@@ -70,6 +75,7 @@ function numberField(options: NumberFieldOptions): FieldMeta<number> {
 
 	return {
 		json: options.json,
+		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
 		coerce: parse,
@@ -192,6 +198,10 @@ export const configSchema = {
 		json: "sandbox_url",
 		updatable: true,
 	}),
+	SANDBOX_WORKSPACE_DIR: stringField({
+		json: "sandbox_workspace_dir",
+		default: "/tmp/sandboxes",
+	}),
 	SANDBOX_TIMEOUT_MS: numberField({
 		json: "sandbox_timeout_ms",
 		min: 1000,
@@ -221,6 +231,15 @@ export const configSchema = {
 		json: "agent_context_max_chars",
 		min: 1000,
 		integer: true,
+	}),
+	MAX_CONTEXT_TOKENS: numberField({
+		json: "max_context_tokens",
+		default: 32768,
+		min: 2048,
+		max: 2_000_000,
+		integer: true,
+		updatable: true,
+		exposed: true,
 	}),
 	ENABLE_FETCH_URL: booleanField({
 		json: "enable_fetch_url",

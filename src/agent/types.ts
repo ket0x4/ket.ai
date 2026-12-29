@@ -9,6 +9,7 @@ type JSONSchemaType =
 interface ToolParameterSchema {
 	type: JSONSchemaType;
 	description?: string;
+	enum?: readonly string[];
 	properties?: Record<string, ToolParameterSchema>;
 	required?: string[];
 	items?: ToolParameterSchema;
@@ -47,6 +48,10 @@ export interface ToolExecutionContext {
 export interface AgentTool<TArgs = any, TResult = any> {
 	name: string;
 	description: string;
+	/** Tool group used for session-sticky workspace gating ("core" by default). */
+	category?: "core" | "workspace";
+	/** True for tools that mutate workspace state or execute side-effectful code. */
+	mutatesState?: boolean;
 	parameters: {
 		type: "OBJECT";
 		properties: Record<string, ToolParameterSchema>;

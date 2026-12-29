@@ -136,7 +136,7 @@ export function truncateOutput(output: string): { text: string; truncated: boole
  * and prevent leaking host secrets (API keys, bot tokens, DB configs).
  */
 export function getSafeEnv(): Record<string, string> {
-	return {
+	const env: Record<string, string> = {
 		PATH: `${process.env.HOME ? `${process.env.HOME}/.bun/bin:` : ""}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
 		LANG: process.env.LANG || "C.UTF-8",
 		LC_ALL: process.env.LC_ALL || "C.UTF-8",
@@ -149,9 +149,13 @@ export function getSafeEnv(): Record<string, string> {
 		QT_QPA_PLATFORM: "offscreen",
 		PLAYWRIGHT_BROWSERS_PATH:
 			process.env.PLAYWRIGHT_BROWSERS_PATH || "/ms-playwright",
-		PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:
-			process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
-			"/usr/bin/chromium-browser",
-		CHROME_BIN: process.env.CHROME_BIN || "/usr/bin/chromium-browser",
 	};
+	if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+		env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH =
+			process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+	}
+	if (process.env.CHROME_BIN) {
+		env.CHROME_BIN = process.env.CHROME_BIN;
+	}
+	return env;
 }

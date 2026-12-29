@@ -2,6 +2,8 @@ import type OpenAI from "openai";
 import { extractFunctionCalls } from "../../agent/functionCalls";
 import type { FunctionDeclaration } from "../../agent/types";
 import { CONFIG } from "../../config";
+import { Repository } from "../../db/repository";
+import logger from "../../utils/logger";
 import { getOpenAiClient } from "./client";
 import { runApiCall } from "./middleware";
 import { normalizeSchemaSafely, parseStructuredJson } from "./structuredJson";
@@ -10,7 +12,54 @@ import type {
 	LlmChatOptions,
 	LlmChatResult,
 	LlmProvider,
+	LlmUsage,
+	LlmUsageContext,
 } from "./types";
+
+function extractUsage(
+	rawUsage?: OpenAI.Completions.CompletionUsage,
+): LlmUsage | undefined {
+	if (!rawUsage) return undefined;
+	const promptTokens = rawUsage.prompt_tokens ?? 0;
+	const completionTokens = rawUsage.completion_tokens ?? 0;
+	const details = rawUsage.prompt_tokens_details as
+		| { cached_tokens?: number }
+		| undefined;
+	const extra = rawUsage as unknown as { cache_read_input_tokens?: number };
+	const cachedTokens =
+		details?.cached_tokens ?? extra.cache_read_input_tokens ?? 0;
+	const totalTokens = rawUsage.total_tokens ?? promptTokens + completionTokens;
+	return { promptTokens, completionTokens, cachedTokens, totalTokens };
+}
+
+function recordUsage(
+	usage: LlmUsage | undefined,
+	usageContext?: LlmUsageContext,
+	defaultCallType: "chat" | "structured" = "chat",
+): void {
+	if (!usage) return;
+	const callType = usageContext?.callType ?? defaultCallType;
+	const hitPct =
+		usage.promptTokens > 0
+			? Math.round((usage.cachedTokens / usage.promptTokens) * 100)
+			: 0;
+	logger.info(
+		`[LLM Usage] model=${CONFIG.OPENAI_MODEL} type=${callType} prompt=${usage.promptTokens} cached=${usage.cachedTokens} (${hitPct}%) completion=${usage.completionTokens}`,
+	);
+	try {
+		Repository.recordTokenUsage({
+			chatId: usageContext?.chatId ?? null,
+			userId: usageContext?.userId ?? null,
+			model: CONFIG.OPENAI_MODEL,
+			callType,
+			promptTokens: usage.promptTokens,
+			completionTokens: usage.completionTokens,
+			cachedTokens: usage.cachedTokens,
+		});
+	} catch (err) {
+		logger.warn("[LLM Usage] Failed to persist token usage:", err);
+	}
+}
 
 function convertTools(tools?: FunctionDeclaration[]) {
 	if (!tools || tools.length === 0) return undefined;
@@ -200,7 +249,9 @@ class OpenAiProvider implements LlmProvider {
 		const choice = completion.choices[0];
 		const text = choice?.message?.content?.trim() || "";
 		const toolCalls = extractFunctionCalls({ choices: completion.choices });
-		return { text, toolCalls, choices: completion.choices };
+		const usage = extractUsage(completion.usage);
+		recordUsage(usage, options?.usageContext, "chat");
+		return { text, toolCalls, choices: completion.choices, usage };
 	}
 
 	async generateStructured<T>(
@@ -208,6 +259,7 @@ class OpenAiProvider implements LlmProvider {
 		schema?: Record<string, unknown>,
 		systemInstruction?: string,
 		signal?: AbortSignal,
+		usageContext?: LlmUsageContext,
 	): Promise<T> {
 		const client = getOpenAiClient();
 
@@ -258,6 +310,8 @@ class OpenAiProvider implements LlmProvider {
 			},
 		);
 
+		const usage = extractUsage(completion.usage);
+		recordUsage(usage, usageContext, "structured");
 		const rawText = completion.choices[0]?.message?.content?.trim() || "";
 		return parseStructuredJson<T>(rawText, Boolean(isArraySchema));
 	}

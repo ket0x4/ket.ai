@@ -1,4 +1,5 @@
 import { runAgentLoop, toolRegistry } from "../../agent";
+import { hasWorkspaceFiles } from "../../agent/tools/workspaceTools";
 import type { MessageRow } from "../../db/repository";
 import { Repository } from "../../db/repository";
 import logger from "../../utils/logger";
@@ -106,25 +107,30 @@ async function generateResponse(
 			memories,
 			targetUserId,
 		);
-		const messages = buildConversationalMessages(history, options);
+		const messages = buildConversationalMessages(
+			history,
+			options,
+			contextSections,
+		);
 
-		const declarations = enableTools
-			? toolRegistry.getFunctionDeclarations()
-			: [];
-		const isAgentic = declarations.length > 0;
+		const initialWorkspaceUnlocked = Boolean(
+			options.document || (chatIdStr && hasWorkspaceFiles(chatIdStr)),
+		);
+		const isAgentic = enableTools && toolRegistry.count > 0;
 		const agentConfig = {
-			systemInstruction: getSystemInstruction(
-				personaPrompt,
-				isAgentic ? declarations.map((t) => t.name) : undefined,
-				contextSections,
-			),
+			systemInstruction: isAgentic
+				? undefined
+				: getSystemInstruction(personaPrompt),
+			personaPrompt,
 			maxOutputTokens: resolveMaxOutputTokens(isAgentic),
-			tools: isAgentic ? declarations : undefined,
+			dynamicWorkspaceTools: isAgentic,
+			initialWorkspaceUnlocked,
 		};
 
 		const responseText = await runAgentLoop(messages, agentConfig, {
 			chatId: chatIdStr,
 			sessionId: chatIdStr,
+			userId: targetUserId,
 			traceId,
 			onEvent: options.onEvent,
 			signal: options.signal,

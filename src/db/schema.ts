@@ -132,4 +132,27 @@ export function createSchema(db: Database): void {
       INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
     END;
   `);
+
+	db.run(`
+    CREATE TABLE IF NOT EXISTS token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id TEXT,
+      user_id INTEGER,
+      model TEXT NOT NULL,
+      call_type TEXT NOT NULL,
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+  `);
+
+	db.run(`
+    CREATE INDEX IF NOT EXISTS idx_token_usage_created_at
+    ON token_usage(created_at DESC);
+  `);
+	db.run(`
+    CREATE INDEX IF NOT EXISTS idx_token_usage_chat_created
+    ON token_usage(chat_id, created_at DESC);
+  `);
 }

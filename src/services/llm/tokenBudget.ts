@@ -1,0 +1,293 @@
+import type { FunctionDeclaration } from "../../agent/types";
+import type { ChatMessage } from "./types";
+
+const COMPACT_TEXT_LIMIT = 1500;
+const COMPACT_TOOL_RESULT_LIMIT = 800;
+const COMPACT_TOOL_FIELD_LIMIT = 400;
+const AGGRESSIVE_TOOL_FIELD_LIMIT = 200;
+const COMPACT_KEEP_RECENT_TURNS = 4;
+const COMPACTED_MARKER = "[...compacted...]";
+const DEFAULT_CHARS_PER_TOKEN = 3.6;
+const IMAGE_TOKEN_ESTIMATE = 1024;
+const SAFETY_MARGIN_TOKENS = 256;
+
+const TRUNCATED_RESULT_FIELDS = [
+	"stdout",
+	"stderr",
+	"content",
+	"text",
+	"summary",
+] as const;
+
+export interface ContextBudgetOptions {
+	systemInstruction?: string;
+	tools?: FunctionDeclaration[];
+	maxContextTokens: number;
+	maxOutputTokens: number;
+	maxCharsFallback: number;
+	/** Calibration ratio (chars per token) derived from prior real completion.usage. */
+	charsPerToken?: number;
+}
+
+function compactTextValue(text: string): string {
+	if (text.length <= COMPACT_TEXT_LIMIT || text.endsWith(COMPACTED_MARKER)) {
+		return text;
+	}
+	return `${text.slice(0, COMPACT_TEXT_LIMIT)}\n${COMPACTED_MARKER}`;
+}
+
+function shrinkToolResultObject(
+	result: Record<string, unknown>,
+	fieldLimit: number,
+): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(result)) {
+		if (k === "system_note" || k === "results" || k === "matches") continue;
+		if (
+			typeof v === "string" &&
+			(TRUNCATED_RESULT_FIELDS as readonly string[]).includes(k) &&
+			v.length > fieldLimit
+		) {
+			out[k] = `${v.slice(0, fieldLimit)}...${COMPACTED_MARKER}`;
+		} else {
+			out[k] = v;
+		}
+	}
+	return out;
+}
+
+function compactToolMessage(
+	msg: ChatMessage,
+	maxLength = COMPACT_TOOL_RESULT_LIMIT,
+	fieldLimit = COMPACT_TOOL_FIELD_LIMIT,
+): ChatMessage {
+	const serialized = msg.content ?? "";
+	if (serialized.length <= maxLength || serialized.includes(COMPACTED_MARKER)) {
+		return msg;
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(serialized);
+	} catch {
+		return {
+			...msg,
+			content: `${serialized.slice(0, fieldLimit)}...${COMPACTED_MARKER}`,
+		};
+	}
+
+	const compactedResult =
+		parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? shrinkToolResultObject(parsed as Record<string, unknown>, fieldLimit)
+			: `${serialized.slice(0, fieldLimit)}...${COMPACTED_MARKER}`;
+
+	return { ...msg, content: JSON.stringify(compactedResult) };
+}
+
+function compactMessage(msg: ChatMessage, shrinkText: boolean): ChatMessage {
+	if (msg.role === "tool") return compactToolMessage(msg);
+
+	if (shrinkText && typeof msg.content === "string") {
+		const nextContent = compactTextValue(msg.content);
+		return nextContent === msg.content ? msg : { ...msg, content: nextContent };
+	}
+	return msg;
+}
+
+function estimateMessageChars(msg: ChatMessage): number {
+	let total = 16; // per-message role/framing overhead
+	if (typeof msg.content === "string") {
+		total += msg.content.length;
+	}
+	if (Array.isArray(msg.toolCalls)) {
+		for (const fc of msg.toolCalls) {
+			total += (fc.name?.length ?? 0) + 16;
+			try {
+				total += JSON.stringify(fc.args ?? {}).length;
+			} catch {}
+		}
+	}
+	return total;
+}
+
+function estimateStaticChars(
+	systemInstruction?: string,
+	tools?: FunctionDeclaration[],
+): number {
+	let total = systemInstruction ? systemInstruction.length + 16 : 0;
+	if (tools && tools.length > 0) {
+		try {
+			total += JSON.stringify(tools).length;
+		} catch {}
+	}
+	return total;
+}
+
+function estimatePayloadSize(
+	messages: ChatMessage[],
+	staticChars: number,
+): { totalChars: number; mediaCount: number } {
+	let totalChars = staticChars;
+	let mediaCount = 0;
+
+	for (const msg of messages) {
+		totalChars += estimateMessageChars(msg);
+		if (msg.media) mediaCount++;
+	}
+
+	return { totalChars, mediaCount };
+}
+
+function estimateTokens(
+	totalChars: number,
+	mediaCount: number,
+	charsPerToken = DEFAULT_CHARS_PER_TOKEN,
+): number {
+	const safeRatio = Math.max(1.5, Math.min(8, charsPerToken));
+	return Math.ceil(totalChars / safeRatio) + mediaCount * IMAGE_TOKEN_ESTIMATE;
+}
+
+/**
+ * Calibrates the chars-per-token ratio from an actual API usage response.
+ */
+export function calibrateCharsPerToken(
+	prevChars: number,
+	prevMediaCount: number,
+	actualPromptTokens: number,
+): number | undefined {
+	const textTokens = actualPromptTokens - prevMediaCount * IMAGE_TOKEN_ESTIMATE;
+	if (textTokens <= 100 || prevChars <= 0) return undefined;
+	const ratio = prevChars / textTokens;
+	return Math.max(1.5, Math.min(8, ratio));
+}
+
+function findActiveTurnIndex(list: ChatMessage[]): number {
+	for (let i = list.length - 1; i >= 0; i--) {
+		const m = list[i];
+		const isNotice =
+			typeof m?.content === "string" && m.content.startsWith("[Agent Notice]");
+		if (m?.role === "user" && !isNotice) {
+			if (i > 0 && list[i - 1]?.role === "tool") continue;
+			return i;
+		}
+	}
+	return Math.max(0, list.length - 1);
+}
+
+function dropOldestHistoryTurns(
+	working: ChatMessage[],
+	staticChars: number,
+	inputTokenBudget: number,
+	ratio: number,
+): {
+	droppedTurns: number;
+	totalChars: number;
+	mediaCount: number;
+	tokens: number;
+} {
+	let droppedTurns = 0;
+	let size = estimatePayloadSize(working, staticChars);
+	let tokens = estimateTokens(size.totalChars, size.mediaCount, ratio);
+
+	while (tokens > inputTokenBudget) {
+		const activeIdx = findActiveTurnIndex(working);
+		if (activeIdx <= 0) break;
+
+		const dropPair =
+			working[0]?.role === "user" &&
+			working[1]?.role === "assistant" &&
+			activeIdx >= 2;
+		const count = dropPair ? 2 : 1;
+		working.splice(0, count);
+		droppedTurns += count;
+
+		size = estimatePayloadSize(working, staticChars);
+		tokens = estimateTokens(size.totalChars, size.mediaCount, ratio);
+	}
+
+	return {
+		droppedTurns,
+		totalChars: size.totalChars,
+		mediaCount: size.mediaCount,
+		tokens,
+	};
+}
+
+/**
+ * Fits messages into the configured model context window using progressive
+ * compaction:
+ * 1. Always compact tool results older than the most recent 4 messages.
+ * 2. If over char or token budget, compact older non-tool text messages.
+ * 3. If still over token budget, drop oldest historical user/assistant turns
+ *    while preserving the active user turn and active tool-call chain.
+ * 4. As a last resort, aggressively trim oversized tool payloads.
+ */
+export function fitMessagesToContextWindow(
+	messages: ChatMessage[],
+	options: ContextBudgetOptions,
+): {
+	messages: ChatMessage[];
+	estimatedTokens: number;
+	totalChars: number;
+	mediaCount: number;
+	droppedTurns: number;
+} {
+	const ratio = options.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN;
+	const inputTokenBudget = Math.max(
+		1024,
+		options.maxContextTokens - options.maxOutputTokens - SAFETY_MARGIN_TOKENS,
+	);
+	const staticChars = estimateStaticChars(
+		options.systemInstruction,
+		options.tools,
+	);
+
+	let working = [...messages];
+
+	// Stage 1: Always compact older tool results
+	if (working.length > COMPACT_KEEP_RECENT_TURNS + 1) {
+		const cutoff = Math.max(1, working.length - COMPACT_KEEP_RECENT_TURNS);
+		const preSize = estimatePayloadSize(working, staticChars);
+		const preTokens = estimateTokens(
+			preSize.totalChars,
+			preSize.mediaCount,
+			ratio,
+		);
+		const shrinkText =
+			preSize.totalChars > options.maxCharsFallback ||
+			preTokens > inputTokenBudget;
+		for (let i = 0; i < cutoff; i++) {
+			const msg = working[i];
+			if (msg) working[i] = compactMessage(msg, shrinkText);
+		}
+	}
+
+	// Stage 2: Progressively drop oldest history turns
+	let { droppedTurns, totalChars, mediaCount, tokens } = dropOldestHistoryTurns(
+		working,
+		staticChars,
+		inputTokenBudget,
+		ratio,
+	);
+
+	// Stage 3: Last resort — aggressively trim any remaining oversized tool results
+	if (tokens > inputTokenBudget) {
+		working = working.map((msg) =>
+			msg.role === "tool"
+				? compactToolMessage(msg, 400, AGGRESSIVE_TOOL_FIELD_LIMIT)
+				: msg,
+		);
+		const finalSize = estimatePayloadSize(working, staticChars);
+		totalChars = finalSize.totalChars;
+		mediaCount = finalSize.mediaCount;
+		tokens = estimateTokens(totalChars, mediaCount, ratio);
+	}
+
+	return {
+		messages: working,
+		estimatedTokens: tokens,
+		totalChars,
+		mediaCount,
+		droppedTurns,
+	};
+}

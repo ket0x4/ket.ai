@@ -14,7 +14,10 @@ function recordSummarizedCount(chatIdStr: string, count: number): void {
 	}
 }
 
-export async function summarizeTopic(history: MessageRow[]): Promise<string> {
+export async function summarizeTopic(
+	history: MessageRow[],
+	chatId?: string,
+): Promise<string> {
 	try {
 		if (history.length === 0) return "";
 
@@ -44,6 +47,8 @@ export async function summarizeTopic(history: MessageRow[]): Promise<string> {
 			`Summarize the main topic of this conversation in 1-2 short sentences:\n\n${lines}`,
 			schema,
 			"Summarize group chats in 1-2 concise sentences.",
+			undefined,
+			{ chatId, callType: "summary" },
 		);
 
 		return typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
@@ -74,7 +79,7 @@ export async function ensureTopicSummary(
 	if (shouldSummarize) {
 		recordSummarizedCount(chatIdStr, currentCount);
 		const history = Repository.getRecentMessages(chatIdStr, 20);
-		void summarizeTopic(history)
+		void summarizeTopic(history, chatIdStr)
 			.then((summary) => {
 				if (summary) {
 					Repository.updateChatSettings(chatIdStr, {

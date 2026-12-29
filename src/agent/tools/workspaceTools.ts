@@ -1,6 +1,27 @@
-import { extname } from "node:path";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	type Stats,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import {
+	dirname,
+	extname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+} from "node:path";
 import { CONFIG } from "../../config";
-import { requestJson } from "../../sandbox/client";
+import { isBinaryBuffer } from "../../services/perception/documentPerception";
 import logger from "../../utils/logger";
 import { inferArtifactType } from "../sanitizer";
 import type {
@@ -9,6 +30,23 @@ import type {
 	GeneratedMediaArtifact,
 	ToolExecutionContext,
 } from "../types";
+
+const SAFE_SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const MAX_SESSION_DIR_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_TEXT_READ_BYTES = 512 * 1024; // 512 KB
+const MAX_ARTIFACT_SEND_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_SEARCH_FILE_BYTES = 1 * 1024 * 1024; // 1 MB
+const DEFAULT_SEARCH_MAX_RESULTS = 50;
+const MAX_SEARCH_RESULTS = 200;
+
+const IMAGE_EXTENSIONS = new Set([
+	".png",
+	".jpg",
+	".jpeg",
+	".webp",
+	".svg",
+	".gif",
+]);
 
 interface SendWorkspaceFileArgs {
 	filename: string;
@@ -71,14 +109,12 @@ interface SearchWorkspaceResult {
 interface ReadWorkspaceFileArgs {
 	filename: string;
 	sessionId?: string;
-	encoding?: "utf-8" | "base64";
 }
 
 interface ReadWorkspaceFileResult {
 	success: boolean;
 	filename: string;
 	content?: string;
-	data?: string;
 	sizeBytes?: number;
 	error?: string;
 	system_note?: string;
@@ -88,12 +124,28 @@ interface WriteWorkspaceFileArgs {
 	filename: string;
 	content: string;
 	sessionId?: string;
-	encoding?: "utf-8" | "base64";
 }
 
 export interface WriteWorkspaceFileResult {
 	success: boolean;
 	filename: string;
+	sizeBytes?: number;
+	error?: string;
+	system_note?: string;
+}
+
+interface EditWorkspaceFileArgs {
+	filename: string;
+	old_string: string;
+	new_string: string;
+	replace_all?: boolean;
+	sessionId?: string;
+}
+
+interface EditWorkspaceFileResult {
+	success: boolean;
+	filename: string;
+	replacements?: number;
 	sizeBytes?: number;
 	error?: string;
 	system_note?: string;
@@ -122,6 +174,110 @@ function validateFilename(filename?: string): string | null {
 	return trimmed || null;
 }
 
+function checkAborted(signal?: AbortSignal): string | null {
+	if (signal?.aborted) {
+		return "Operation cancelled.";
+	}
+	return null;
+}
+
+function getWorkspaceBaseDir(): string {
+	return CONFIG.SANDBOX_WORKSPACE_DIR || "/tmp/sandboxes";
+}
+
+function resolveSessionWorkspaceDir(
+	sessionId: string,
+	createIfMissing: boolean,
+): string {
+	if (!SAFE_SESSION_ID_REGEX.test(sessionId)) {
+		throw new Error(`Invalid sessionId: '${sessionId}'`);
+	}
+	const baseDir = getWorkspaceBaseDir();
+	const dir = join(baseDir, `session_${sessionId}`);
+	if (createIfMissing && !existsSync(dir)) {
+		mkdirSync(dir, { recursive: true });
+	}
+	return dir;
+}
+
+function resolveSafePath(workspaceDir: string, relativePath: string): string {
+	const clean = relativePath.trim();
+	if (
+		!clean ||
+		clean.includes("\0") ||
+		isAbsolute(clean) ||
+		clean.split(/[\\/]/).some((segment) => segment === "..")
+	) {
+		throw new Error(
+			"Access denied: Absolute paths and path traversal are forbidden.",
+		);
+	}
+	const normalizedWorkspace = resolve(workspaceDir);
+	const targetPath = resolve(normalizedWorkspace, clean);
+	const rel = relative(normalizedWorkspace, targetPath);
+
+	if (rel.startsWith("..") || isAbsolute(rel)) {
+		throw new Error(
+			"Access denied: Path traversal outside workspace is forbidden.",
+		);
+	}
+
+	let existingPath = existsSync(targetPath) ? targetPath : dirname(targetPath);
+	while (!existsSync(existingPath) && existingPath !== normalizedWorkspace) {
+		existingPath = dirname(existingPath);
+	}
+	const realWorkspace = realpathSync(normalizedWorkspace);
+	const realExistingPath = realpathSync(existingPath);
+	const realRelative = relative(realWorkspace, realExistingPath);
+	if (realRelative.startsWith("..") || isAbsolute(realRelative)) {
+		throw new Error("Access denied: Symlink escapes workspace.");
+	}
+
+	if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
+		throw new Error("Access denied: Symbolic links are not accessible.");
+	}
+
+	return targetPath;
+}
+
+function getDirectorySizeBytes(dirPath: string): number {
+	let total = 0;
+	try {
+		if (!existsSync(dirPath)) return 0;
+		const entries = readdirSync(dirPath);
+		for (const entry of entries) {
+			const fullPath = join(dirPath, entry);
+			try {
+				const stats = lstatSync(fullPath);
+				if (stats.isSymbolicLink()) continue;
+				if (stats.isFile()) {
+					total += stats.size;
+				} else if (stats.isDirectory() && entry !== "node_modules") {
+					total += getDirectorySizeBytes(fullPath);
+				}
+			} catch {}
+		}
+	} catch {}
+	return total;
+}
+
+function writeFileAtomically(targetPath: string, data: Buffer | string): void {
+	const parent = dirname(targetPath);
+	if (!existsSync(parent)) {
+		mkdirSync(parent, { recursive: true });
+	}
+	const tempPath = `${targetPath}.tmp_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+	try {
+		writeFileSync(tempPath, data);
+		renameSync(tempPath, targetPath);
+	} catch (err) {
+		try {
+			if (existsSync(tempPath)) unlinkSync(tempPath);
+		} catch {}
+		throw err;
+	}
+}
+
 function getWorkspaceFileMime(filename: string): {
 	mimeType: string;
 	type: ArtifactMediaType;
@@ -131,10 +287,120 @@ function getWorkspaceFileMime(filename: string): {
 	return { mimeType, type: inferArtifactType(mimeType) };
 }
 
+function globToRegex(pattern: string): RegExp {
+	const escaped = pattern
+		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/\*/g, ".*")
+		.replace(/\?/g, ".");
+	return new RegExp(`^${escaped}$`, "i");
+}
+
+function collectWorkspaceFiles(
+	workspaceDir: string,
+	prefix = "",
+): Array<{ relPath: string; fullPath: string; stats: Stats }> {
+	const results: Array<{
+		relPath: string;
+		fullPath: string;
+		stats: Stats;
+	}> = [];
+	if (!existsSync(workspaceDir)) return results;
+
+	const entries = readdirSync(workspaceDir);
+	for (const entry of entries) {
+		if (entry.startsWith(".") || entry === "node_modules") continue;
+		const fullPath = join(workspaceDir, entry);
+		const relPath = prefix ? `${prefix}/${entry}` : entry;
+		try {
+			const lstats = lstatSync(fullPath);
+			if (lstats.isSymbolicLink()) continue;
+			if (lstats.isFile()) {
+				results.push({ relPath, fullPath, stats: lstats });
+			} else if (lstats.isDirectory()) {
+				results.push(...collectWorkspaceFiles(fullPath, relPath));
+			}
+		} catch {}
+	}
+	return results;
+}
+
+/**
+ * Checks whether a chat session currently has any non-hidden files in its workspace.
+ * Used for session-sticky workspace tool gating.
+ */
+export function hasWorkspaceFiles(sessionId: string): boolean {
+	try {
+		if (!SAFE_SESSION_ID_REGEX.test(sessionId)) return false;
+		const dir = resolveSessionWorkspaceDir(sessionId, false);
+		if (!existsSync(dir)) return false;
+		const entries = readdirSync(dir);
+		for (const entry of entries) {
+			if (entry.startsWith(".") || entry === "node_modules") continue;
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Writes a raw Buffer directly into a session workspace on the shared volume
+ * (no HTTP or base64 overhead). Enforces the 50 MB session quota.
+ */
+export function writeWorkspaceBuffer(
+	sessionId: string,
+	filename: string,
+	buffer: Buffer,
+): WriteWorkspaceFileResult {
+	const cleanName = validateFilename(filename);
+	if (!cleanName) {
+		return {
+			success: false,
+			filename: "",
+			error: "Filename parameter is required.",
+		};
+	}
+
+	try {
+		const workspaceDir = resolveSessionWorkspaceDir(sessionId, true);
+		const targetPath = resolveSafePath(workspaceDir, cleanName);
+
+		const existingSize = existsSync(targetPath) ? statSync(targetPath).size : 0;
+		const currentDirSize = getDirectorySizeBytes(workspaceDir);
+		const projectedSize = currentDirSize - existingSize + buffer.length;
+		if (projectedSize > MAX_SESSION_DIR_BYTES) {
+			return {
+				success: false,
+				filename: cleanName,
+				error: `Session workspace disk quota exceeded (50MB). Reset workspace or delete unused files.`,
+			};
+		}
+
+		writeFileAtomically(targetPath, buffer);
+		return {
+			success: true,
+			filename: cleanName,
+			sizeBytes: buffer.length,
+		};
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		logger.error(`[WorkspaceTools] Error writing buffer ${cleanName}:`, err);
+		return {
+			success: false,
+			filename: cleanName,
+			error: msg,
+		};
+	}
+}
+
 async function readWorkspaceFile(
 	args: ReadWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<ReadWorkspaceFileResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) return { success: false, filename: "", error: aborted };
+
 	const filename = validateFilename(args.filename);
 	if (!filename) {
 		return {
@@ -147,29 +413,50 @@ async function readWorkspaceFile(
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
 
 	try {
-		const data = await requestJson<{
-			success: boolean;
-			filename: string;
-			content?: string;
-			data?: string;
-			sizeBytes?: number;
-			error?: string;
-		}>("/workspace/read", {
-			filename,
-			sessionId: resolvedSessionId,
-			encoding: args.encoding,
-		});
+		const workspaceDir = resolveSessionWorkspaceDir(resolvedSessionId, false);
+		if (!existsSync(workspaceDir)) {
+			return {
+				success: false,
+				filename,
+				error: `File '${filename}' not found in workspace.`,
+				system_note: `Could not read '${filename}': File not found.`,
+			};
+		}
+		const targetPath = resolveSafePath(workspaceDir, filename);
 
+		if (!existsSync(targetPath)) {
+			return {
+				success: false,
+				filename,
+				error: `File '${filename}' not found in workspace.`,
+				system_note: `Could not read '${filename}': File not found.`,
+			};
+		}
+
+		const stats = statSync(targetPath);
+		if (!stats.isFile()) {
+			return {
+				success: false,
+				filename,
+				error: `'${filename}' is not a regular file.`,
+			};
+		}
+
+		if (stats.size > MAX_TEXT_READ_BYTES) {
+			return {
+				success: false,
+				filename,
+				sizeBytes: stats.size,
+				error: `File '${filename}' is ${(stats.size / 1024).toFixed(1)}KB, exceeding the ${MAX_TEXT_READ_BYTES / 1024}KB read limit. Inspect it via execute_code or search_workspace instead.`,
+			};
+		}
+
+		const content = readFileSync(targetPath, "utf-8");
 		return {
-			success: data.success,
+			success: true,
 			filename,
-			content: data.content,
-			data: data.data,
-			sizeBytes: data.sizeBytes,
-			error: data.error,
-			system_note: data.success
-				? undefined
-				: `Could not read '${filename}': ${data.error}`,
+			content,
+			sizeBytes: stats.size,
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -178,15 +465,17 @@ async function readWorkspaceFile(
 			success: false,
 			filename,
 			error: msg,
-			system_note: "Workspace container unreachable.",
 		};
 	}
 }
 
-export async function writeWorkspaceFile(
+async function writeWorkspaceFile(
 	args: WriteWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<WriteWorkspaceFileResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) return { success: false, filename: "", error: aborted };
+
 	const filename = validateFilename(args.filename);
 	if (!filename) {
 		return {
@@ -198,56 +487,11 @@ export async function writeWorkspaceFile(
 
 	const content = args.content ?? "";
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
-
-	try {
-		const data = await requestJson<{
-			success: boolean;
-			filename: string;
-			sizeBytes?: number;
-			error?: string;
-		}>("/workspace/write", {
-			filename,
-			content,
-			sessionId: resolvedSessionId,
-			encoding: args.encoding,
-		});
-
-		return {
-			success: data.success,
-			filename,
-			sizeBytes: data.sizeBytes,
-			error: data.error,
-			system_note: data.success
-				? undefined
-				: `Failed writing '${filename}': ${data.error}`,
-		};
-	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		logger.error(`[WorkspaceTools] Error writing file ${filename}:`, err);
-		return {
-			success: false,
-			filename,
-			error: msg,
-			system_note: "Workspace container unreachable.",
-		};
-	}
-}
-
-interface EditWorkspaceFileArgs {
-	filename: string;
-	old_string: string;
-	new_string: string;
-	replace_all?: boolean;
-	sessionId?: string;
-}
-
-interface EditWorkspaceFileResult {
-	success: boolean;
-	filename: string;
-	replacements?: number;
-	sizeBytes?: number;
-	error?: string;
-	system_note?: string;
+	return writeWorkspaceBuffer(
+		resolvedSessionId,
+		filename,
+		Buffer.from(content, "utf-8"),
+	);
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -262,12 +506,15 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 /**
- * Applies a targeted string replacement inside a workspace file.
+ * Applies an atomic targeted string replacement inside a workspace file.
  */
 async function editWorkspaceFile(
 	args: EditWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<EditWorkspaceFileResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) return { success: false, filename: "", error: aborted };
+
 	const filename = validateFilename(args.filename);
 	if (!filename) {
 		return {
@@ -347,21 +594,19 @@ export async function resetWorkspace(
 	args: ResetWorkspaceArgs = {},
 	context?: ToolExecutionContext,
 ): Promise<ResetWorkspaceResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) return { success: false, error: aborted };
+
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
 
 	try {
-		const data = await requestJson<{
-			success: boolean;
-			message?: string;
-			error?: string;
-		}>("/workspace/reset", {
-			sessionId: resolvedSessionId,
-		});
-
+		const workspaceDir = resolveSessionWorkspaceDir(resolvedSessionId, false);
+		if (existsSync(workspaceDir)) {
+			rmSync(workspaceDir, { recursive: true, force: true });
+		}
 		return {
-			success: data.success,
-			message: data.message,
-			error: data.error,
+			success: true,
+			message: "Workspace reset successfully.",
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -369,7 +614,6 @@ export async function resetWorkspace(
 		return {
 			success: false,
 			error: msg,
-			system_note: "Workspace container unreachable.",
 		};
 	}
 }
@@ -378,24 +622,29 @@ async function listWorkspaceFiles(
 	args: ListWorkspaceFilesArgs = {},
 	context?: ToolExecutionContext,
 ): Promise<ListWorkspaceFilesResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) {
+		return { success: false, files: [], totalFiles: 0, error: aborted };
+	}
+
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
 
 	try {
-		const data = await requestJson<{
-			success: boolean;
-			files?: WorkspaceFileInfo[];
-			totalFiles?: number;
-			error?: string;
-		}>("/workspace/list", {
-			sessionId: resolvedSessionId,
-		});
+		const workspaceDir = resolveSessionWorkspaceDir(resolvedSessionId, false);
+		const collected = collectWorkspaceFiles(workspaceDir);
+		const files: WorkspaceFileInfo[] = collected
+			.map(({ relPath, stats }) => ({
+				filename: relPath,
+				sizeBytes: stats.size,
+				modifiedAt: stats.mtime.toISOString(),
+				isImage: IMAGE_EXTENSIONS.has(extname(relPath).toLowerCase()),
+			}))
+			.sort((a, b) => a.filename.localeCompare(b.filename));
 
-		const files = data.files || [];
 		return {
-			success: data.success,
+			success: true,
 			files,
-			totalFiles: data.totalFiles || files.length,
-			error: data.error,
+			totalFiles: files.length,
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -405,15 +654,105 @@ async function listWorkspaceFiles(
 			files: [],
 			totalFiles: 0,
 			error: msg,
-			system_note: "Workspace container unreachable.",
 		};
 	}
+}
+
+function searchFileLines(
+	relPath: string,
+	content: string,
+	needle: string,
+	caseSensitive: boolean,
+	matches: WorkspaceSearchMatch[],
+	maxResults: number,
+): boolean {
+	const lines = content.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		const lineText = lines[i] ?? "";
+		const haystack = caseSensitive ? lineText : lineText.toLowerCase();
+		if (haystack.includes(needle)) {
+			matches.push({
+				filename: relPath,
+				line: i + 1,
+				text: lineText.slice(0, 300),
+			});
+			if (matches.length >= maxResults) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function readSearchableText(fullPath: string): string | null {
+	try {
+		const buf = readFileSync(fullPath);
+		if (isBinaryBuffer(buf, 512)) return null;
+		return buf.toString("utf-8");
+	} catch {
+		return null;
+	}
+}
+
+function scanCollectedFiles(
+	collected: Array<{ relPath: string; fullPath: string; stats: Stats }>,
+	needle: string,
+	caseSensitive: boolean,
+	maxResults: number,
+	patternRegex: RegExp | null,
+	signal?: AbortSignal,
+): {
+	matches: WorkspaceSearchMatch[];
+	filesSearched: number;
+	truncated: boolean;
+} {
+	const matches: WorkspaceSearchMatch[] = [];
+	let filesSearched = 0;
+	let truncated = false;
+
+	for (const item of collected) {
+		if (signal?.aborted) break;
+		if (patternRegex && !patternRegex.test(item.relPath)) continue;
+		if (item.stats.size > MAX_SEARCH_FILE_BYTES) continue;
+
+		const content = readSearchableText(item.fullPath);
+		if (content === null) continue;
+
+		filesSearched++;
+		if (
+			searchFileLines(
+				item.relPath,
+				content,
+				needle,
+				caseSensitive,
+				matches,
+				maxResults,
+			)
+		) {
+			truncated = true;
+			break;
+		}
+	}
+
+	return { matches, filesSearched, truncated };
 }
 
 async function searchWorkspace(
 	args: SearchWorkspaceArgs,
 	context?: ToolExecutionContext,
 ): Promise<SearchWorkspaceResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) {
+		return {
+			success: false,
+			query: args.query || "",
+			matches: [],
+			totalMatches: 0,
+			filesSearched: 0,
+			error: aborted,
+		};
+	}
+
 	const query = args.query?.trim();
 	if (!query) {
 		return {
@@ -427,32 +766,35 @@ async function searchWorkspace(
 	}
 
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
+	const maxResults = Math.min(
+		Math.max(Number(args.maxResults) || DEFAULT_SEARCH_MAX_RESULTS, 1),
+		MAX_SEARCH_RESULTS,
+	);
+	const caseSensitive = Boolean(args.caseSensitive);
+	const needle = caseSensitive ? query : query.toLowerCase();
+	const patternRegex = args.filePattern?.trim()
+		? globToRegex(args.filePattern.trim())
+		: null;
 
 	try {
-		const data = await requestJson<{
-			success: boolean;
-			matches?: WorkspaceSearchMatch[];
-			totalMatches?: number;
-			filesSearched?: number;
-			truncated?: boolean;
-			error?: string;
-		}>("/workspace/search", {
-			sessionId: resolvedSessionId,
-			query,
-			filePattern: args.filePattern,
-			maxResults: args.maxResults,
-			caseSensitive: args.caseSensitive,
-		});
+		const workspaceDir = resolveSessionWorkspaceDir(resolvedSessionId, false);
+		const collected = collectWorkspaceFiles(workspaceDir);
+		const { matches, filesSearched, truncated } = scanCollectedFiles(
+			collected,
+			needle,
+			caseSensitive,
+			maxResults,
+			patternRegex,
+			context?.signal,
+		);
 
-		const matches = data.matches || [];
 		return {
-			success: data.success,
+			success: true,
 			query,
 			matches,
-			totalMatches: data.totalMatches || matches.length,
-			filesSearched: data.filesSearched || 0,
-			truncated: data.truncated,
-			error: data.error,
+			totalMatches: matches.length,
+			filesSearched,
+			truncated: truncated || undefined,
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -464,7 +806,6 @@ async function searchWorkspace(
 			totalMatches: 0,
 			filesSearched: 0,
 			error: msg,
-			system_note: "Workspace container unreachable.",
 		};
 	}
 }
@@ -473,6 +814,9 @@ async function sendWorkspaceFile(
 	args: SendWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<SendWorkspaceFileResult> {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) return { success: false, filename: "", error: aborted };
+
 	const filename = validateFilename(args.filename);
 	if (!filename) {
 		return {
@@ -491,25 +835,46 @@ async function sendWorkspaceFile(
 		};
 	}
 
-	const readRes = await readWorkspaceFile(
-		{
-			filename,
-			sessionId: args.sessionId,
-			encoding: "base64",
-		},
-		context,
-	);
-
-	if (!readRes.success || !readRes.data) {
-		return {
-			success: false,
-			filename: readRes.filename,
-			error: readRes.error || `File '${filename}' not found in workspace.`,
-		};
-	}
+	const resolvedSessionId = resolveSessionId(context, args.sessionId);
 
 	try {
-		const buffer = Buffer.from(readRes.data, "base64");
+		const workspaceDir = resolveSessionWorkspaceDir(resolvedSessionId, false);
+		if (!existsSync(workspaceDir)) {
+			return {
+				success: false,
+				filename,
+				error: `File '${filename}' not found in workspace.`,
+			};
+		}
+		const targetPath = resolveSafePath(workspaceDir, filename);
+
+		if (!existsSync(targetPath)) {
+			return {
+				success: false,
+				filename,
+				error: `File '${filename}' not found in workspace.`,
+			};
+		}
+
+		const stats = statSync(targetPath);
+		if (!stats.isFile()) {
+			return {
+				success: false,
+				filename,
+				error: `'${filename}' is not a regular file.`,
+			};
+		}
+
+		if (stats.size > MAX_ARTIFACT_SEND_BYTES) {
+			return {
+				success: false,
+				filename,
+				sizeBytes: stats.size,
+				error: `File '${filename}' is ${(stats.size / (1024 * 1024)).toFixed(1)}MB, exceeding the ${MAX_ARTIFACT_SEND_BYTES / (1024 * 1024)}MB delivery limit. Compress or split it first.`,
+			};
+		}
+
+		const buffer = readFileSync(targetPath);
 		const { mimeType, type: artType } = getWorkspaceFileMime(filename);
 
 		const artifact: GeneratedMediaArtifact = {
@@ -534,13 +899,10 @@ async function sendWorkspaceFile(
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		logger.error(
-			`[WorkspaceTools] Error sending file ${readRes.filename}:`,
-			err,
-		);
+		logger.error(`[WorkspaceTools] Error sending file ${filename}:`, err);
 		return {
 			success: false,
-			filename: readRes.filename,
+			filename,
 			error: msg,
 		};
 	}
@@ -552,6 +914,8 @@ export const listWorkspaceFilesTool: AgentTool<
 > = {
 	name: "list_workspace_files",
 	description: "List files in workspace.",
+	category: "workspace",
+	mutatesState: false,
 	parameters: {
 		type: "OBJECT",
 		properties: {},
@@ -571,6 +935,8 @@ export const searchWorkspaceTool: AgentTool<
 > = {
 	name: "search_workspace",
 	description: "Search workspace files for text.",
+	category: "workspace",
+	mutatesState: false,
 	parameters: {
 		type: "OBJECT",
 		properties: {
@@ -600,6 +966,8 @@ export const readWorkspaceFileTool: AgentTool<
 > = {
 	name: "read_workspace_file",
 	description: "Read a workspace text file.",
+	category: "workspace",
+	mutatesState: false,
 	parameters: {
 		type: "OBJECT",
 		properties: {
@@ -625,6 +993,8 @@ export const writeWorkspaceFileTool: AgentTool<
 > = {
 	name: "write_workspace_file",
 	description: "Write a workspace text file.",
+	category: "workspace",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {
@@ -654,6 +1024,8 @@ export const editWorkspaceFileTool: AgentTool<
 > = {
 	name: "edit_workspace_file",
 	description: "Replace text in a workspace file.",
+	category: "workspace",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {
@@ -691,6 +1063,8 @@ export const sendWorkspaceFileTool: AgentTool<
 > = {
 	name: "send_workspace_file",
 	description: "Send a workspace file to the Telegram chat.",
+	category: "workspace",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {
@@ -720,6 +1094,8 @@ export const resetWorkspaceTool: AgentTool<
 > = {
 	name: "reset_workspace",
 	description: "Delete all files in workspace.",
+	category: "workspace",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {},

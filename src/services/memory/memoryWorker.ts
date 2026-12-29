@@ -159,6 +159,8 @@ async function runBackgroundMemoryExtraction(chatIdStr: string): Promise<void> {
 			prompt,
 			getExtractionSchema(),
 			"You are a quiet background memory analyzer for a Telegram group bot. Extract factual details about users. Output strictly JSON.",
+			undefined,
+			{ chatId: chatIdStr, callType: "memory" },
 		);
 
 		const savedCount = await saveExtractedMemories(

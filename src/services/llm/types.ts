@@ -1,8 +1,21 @@
 import type { AgentEventHandler } from "../../agent/events";
 import type { RawFunctionCall } from "../../agent/functionCalls";
 import type { FunctionDeclaration } from "../../agent/types";
-import type { MessageRow } from "../../db/repository";
+import type { MessageRow, TokenCallType } from "../../db/repository";
 import type { PreparedDocumentContext } from "../perception/documentPerception";
+
+export interface LlmUsage {
+	promptTokens: number;
+	completionTokens: number;
+	cachedTokens: number;
+	totalTokens: number;
+}
+
+export interface LlmUsageContext {
+	chatId?: string;
+	userId?: number;
+	callType?: TokenCallType;
+}
 
 export interface ChatMessage {
 	role: "system" | "user" | "assistant" | "tool";
@@ -20,6 +33,7 @@ export interface LlmChatOptions {
 	responseFormat?: "text" | "json";
 	jsonSchema?: Record<string, unknown>;
 	systemInstruction?: string;
+	usageContext?: LlmUsageContext;
 }
 
 export interface LlmChatResult {
@@ -27,6 +41,7 @@ export interface LlmChatResult {
 	toolCalls: RawFunctionCall[];
 	/** Raw provider response fragments, kept for finish-reason inspection. */
 	choices?: unknown[];
+	usage?: LlmUsage;
 }
 
 export interface LlmProvider {
@@ -41,6 +56,7 @@ export interface LlmProvider {
 		schema: Record<string, unknown>,
 		systemInstruction?: string,
 		signal?: AbortSignal,
+		usageContext?: LlmUsageContext,
 	): Promise<T>;
 }
 

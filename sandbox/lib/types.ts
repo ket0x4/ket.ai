@@ -15,7 +15,6 @@ export type ArtifactType = "image" | "document" | "video" | "audio";
 export interface GeneratedArtifact {
 	filename: string;
 	mimeType: string;
-	data: string; // base64
 	sizeBytes: number;
 	type: ArtifactType;
 }
@@ -32,17 +31,8 @@ export interface ExecuteResponse {
 	errorHint?: string;
 	installedPackages?: string[];
 	artifacts?: GeneratedArtifact[];
-	images?: GeneratedArtifact[];
 	truncated?: boolean;
 	notes?: string[];
-}
-
-export interface WorkspaceFileEntry {
-	filename: string;
-	sizeBytes: number;
-	modifiedAt: string;
-	isImage: boolean;
-	artifactType?: ArtifactType;
 }
 
 export interface ExecutionRecord {

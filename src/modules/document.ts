@@ -6,6 +6,7 @@ import {
 } from "../bot/ui/index";
 import { CONFIG } from "../config";
 import { Repository } from "../db/repository/index";
+import { startGeneration } from "../services/bot/generation";
 import { withChatLock, withTyping } from "../services/bot/index";
 import { type GeneratedMediaArtifact, LlmService } from "../services/llm/index";
 import { isDirectMediaInteraction } from "../services/mediaHelper";
@@ -28,6 +29,7 @@ async function executeDocumentReplyWorkflow(
 	doc: NonNullable<NonNullable<Context["message"]>["document"]>,
 ): Promise<void> {
 	const notifier = createToolNotifier(ctx, msg.message_id, "[Document]");
+	const generation = startGeneration(chatIdStr);
 	try {
 		logger.info(
 			`[Document] Downloading document '${doc.file_name || "file"}' (${doc.file_size || 0} bytes) in chat ${chatIdStr}...`,
@@ -51,7 +53,6 @@ async function executeDocumentReplyWorkflow(
 			chatIdStr,
 			docContext.fileName,
 			downloadResult.buffer,
-			docContext.isText,
 		).catch((stageErr) => {
 			logger.warn(
 				`[Document] Error staging '${docContext.fileName}' in workspace:`,
@@ -84,6 +85,7 @@ async function executeDocumentReplyWorkflow(
 			media: docContext.mediaPayload,
 			document: docContext,
 			targetMessage,
+			signal: generation.signal,
 			onEvent: mergeAgentEventHandlers(notifier.onEvent, (event) => {
 				if (event.type === "media-generated") {
 					generatedArtifacts.push(...event.media);
@@ -110,6 +112,7 @@ async function executeDocumentReplyWorkflow(
 			{ reply_to_message_id: msg.message_id },
 		);
 	} finally {
+		generation.finish();
 		await notifier.cleanup();
 	}
 }

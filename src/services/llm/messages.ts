@@ -203,9 +203,23 @@ function buildSpontaneousMessages(
 export function buildConversationalMessages(
 	history: MessageRow[],
 	options: GenerateResponseOptions,
+	contextSections: string[] = [],
 ): ChatMessage[] {
+	const todayLine = `Today's date: ${new Date().toISOString().slice(0, 10)} (UTC).`;
+	const volatileBlock = [todayLine, ...contextSections]
+		.map((s) => s.trim())
+		.filter(Boolean)
+		.join("\n\n");
+
 	if (options.isSpontaneous) {
-		return buildSpontaneousMessages(history, options.mediaFallbackText);
+		const msgs = buildSpontaneousMessages(history, options.mediaFallbackText);
+		if (volatileBlock && msgs[0]) {
+			msgs[0] = {
+				...msgs[0],
+				content: `${volatileBlock}\n\n${msgs[0].content || ""}`,
+			};
+		}
+		return msgs;
 	}
 
 	const messages: ChatMessage[] = [];
@@ -215,8 +229,11 @@ export function buildConversationalMessages(
 		msgMap.set(m.message_id, m);
 	}
 
+	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
 	const historySubset =
-		history.length > 1 ? history.slice(0, history.length - 1).slice(-8) : [];
+		history.length > 1
+			? history.slice(0, history.length - 1).slice(-maxPrior)
+			: [];
 
 	for (const [userMsg, botMsg] of extractBotExchangePairs(
 		historySubset,
@@ -229,7 +246,11 @@ export function buildConversationalMessages(
 		});
 	}
 
-	messages.push(buildActiveUserMessage(options, lastMsg, msgMap));
+	const activeMsg = buildActiveUserMessage(options, lastMsg, msgMap);
+	if (volatileBlock) {
+		activeMsg.content = `${volatileBlock}\n\n### CURRENT MESSAGE ###\n${activeMsg.content || ""}`;
+	}
+	messages.push(activeMsg);
 	return messages;
 }
 
@@ -276,7 +297,8 @@ function formatBackgroundChatSection(
 	for (const m of history) {
 		msgMap.set(m.message_id, m);
 	}
-	const historySubset = history.slice(0, -1).slice(-8);
+	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
+	const historySubset = history.slice(0, -1).slice(-maxPrior);
 	const pairedIds = new Set(
 		extractBotExchangePairs(historySubset, msgMap)
 			.flat()

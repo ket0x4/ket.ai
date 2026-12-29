@@ -38,12 +38,9 @@ const MAX_EXECUTION_TIMEOUT_MS = 120_000;
 interface CodeExecutionArtifact {
 	filename: string;
 	mimeType: string;
-	data: string; // base64
 	sizeBytes: number;
 	type: ArtifactType;
 }
-
-type CodeExecutionImage = CodeExecutionArtifact;
 
 interface CodeExecutionResult {
 	execution_id?: string;
@@ -55,8 +52,6 @@ interface CodeExecutionResult {
 	execution_time_ms: number;
 	installed_packages?: string[];
 	detected_files?: string[];
-	artifacts?: CodeExecutionArtifact[];
-	images?: CodeExecutionImage[];
 	error_hint?: string;
 	truncated?: boolean;
 	error?: string;
@@ -67,7 +62,6 @@ interface CodeExecutionResult {
 function buildSystemNote(data: {
 	success: boolean;
 	artifacts?: CodeExecutionArtifact[];
-	images?: CodeExecutionImage[];
 	errorHint?: string;
 	notes?: string[];
 }): string | undefined {
@@ -75,7 +69,7 @@ function buildSystemNote(data: {
 	if (data.errorHint) {
 		parts.push(data.errorHint);
 	}
-	const allArtifacts = data.artifacts || data.images || [];
+	const allArtifacts = data.artifacts || [];
 	if (allArtifacts.length > 0) {
 		const fileList = allArtifacts
 			.map((art) => `${art.filename} (${art.type || "file"})`)
@@ -126,7 +120,7 @@ async function fetchSandboxExecution(
 function formatSandboxResult(
 	data: RawSandboxExecutionResponse,
 ): CodeExecutionResult {
-	const allArtifacts = data.artifacts || data.images || [];
+	const allArtifacts = data.artifacts || [];
 	const detectedFiles = allArtifacts.map((a) => a.filename);
 
 	logger.info(
@@ -159,8 +153,21 @@ function buildSandboxFailureResult(
 	err: unknown,
 	targetUrl: string,
 	timeoutMs: number,
+	aborted?: boolean,
 ): CodeExecutionResult {
 	const errorMessage = err instanceof Error ? err.message : String(err);
+	if (aborted || (err instanceof Error && err.name === "AbortError")) {
+		return {
+			status: "cancelled",
+			success: false,
+			stdout: "",
+			stderr: "Execution cancelled.",
+			exit_code: 130,
+			execution_time_ms: 0,
+			error: "Execution cancelled.",
+		};
+	}
+
 	const isTimeoutError = isSandboxTimeoutError(err);
 	const isConnectionError = !isTimeoutError && isSandboxConnectionError(err);
 
@@ -247,8 +254,15 @@ async function executeInSandbox(
 
 		return formatSandboxResult(data);
 	} catch (err: unknown) {
-		logger.error("[CodeExecutionTool] Failed to connect to sandbox:", err);
-		return buildSandboxFailureResult(err, targetUrl, timeoutMs);
+		if (!signal?.aborted) {
+			logger.error("[CodeExecutionTool] Failed to connect to sandbox:", err);
+		}
+		return buildSandboxFailureResult(
+			err,
+			targetUrl,
+			timeoutMs,
+			signal?.aborted,
+		);
 	}
 }
 
@@ -259,11 +273,14 @@ export const codeExecutionTool: AgentTool<
 	name: "execute_code",
 	description:
 		"Run Python, JS, TS, or Bash in the Linux sandbox (has internet, workspace files, data/media/scraping libs).",
+	category: "core",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {
 			language: {
 				type: "STRING",
+				enum: ["python", "javascript", "typescript", "bash"],
 				description: "'python', 'javascript', 'typescript', or 'bash'.",
 			},
 			code: {
@@ -280,6 +297,10 @@ export const codeExecutionTool: AgentTool<
 			filename: {
 				type: "STRING",
 				description: "Optional script filename.",
+			},
+			timeoutMs: {
+				type: "INTEGER",
+				description: "Optional timeout in ms (1000-120000).",
 			},
 		},
 		required: ["language", "code"],
@@ -321,12 +342,18 @@ export const bashExecutionTool: AgentTool<
 > = {
 	name: "execute_bash",
 	description: "Run a Bash command in the sandbox workspace.",
+	category: "core",
+	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
 		properties: {
 			command: {
 				type: "STRING",
 				description: "Bash command.",
+			},
+			timeoutMs: {
+				type: "INTEGER",
+				description: "Optional timeout in ms (1000-120000).",
 			},
 		},
 		required: ["command"],

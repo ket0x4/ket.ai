@@ -35,11 +35,14 @@ async function executeSingleToolCall(
 	}
 
 	const startTime = Date.now();
-	const rawResult = await toolRegistry.executeTool(name, args, context);
+	const rawResult = await toolRegistry.executeTool(
+		name,
+		args,
+		context,
+		fc.parseError,
+	);
 	const durationMs = Date.now() - startTime;
 
-	// Sanitize output first (strips heavy base64, truncates oversized stdout)
-	// so trace snippet serialization never stringifies multi-megabyte buffers.
 	const llmSafeResult = sanitizeToolResultForLLM(rawResult);
 	const snippet =
 		typeof llmSafeResult === "string"
@@ -59,9 +62,25 @@ async function executeSingleToolCall(
 	return llmSafeResult;
 }
 
+function collectReadOnlyBatch(
+	functionCalls: RawFunctionCall[],
+	startIndex: number,
+): RawFunctionCall[] {
+	const batch: RawFunctionCall[] = [];
+	for (let i = startIndex; i < functionCalls.length; i++) {
+		const next = functionCalls[i];
+		if (!next || toolRegistry.isMutatingTool(next.name)) break;
+		batch.push(next);
+	}
+	return batch;
+}
+
 /**
- * Executes multiple function calls in parallel while preserving exact result
- * ordering, isolating failures, and routing all reporting through one emitter.
+ * Executes function calls while preserving exact result ordering:
+ * - Contiguous read-only calls run in parallel via Promise.all.
+ * - Mutating / code-execution calls run sequentially in order so same-turn
+ *   batches (e.g. write_workspace_file -> execute_code -> send_workspace_file)
+ *   never race each other.
  */
 export async function executeFunctionCallsInParallel(
 	functionCalls: RawFunctionCall[],
@@ -70,7 +89,6 @@ export async function executeFunctionCallsInParallel(
 ): Promise<unknown[]> {
 	const emit = mergeAgentEventHandlers(options.onEvent);
 
-	// Announce every requested tool first, in order, before execution begins.
 	for (const fc of functionCalls) {
 		await emit({
 			type: "tool-call",
@@ -89,18 +107,38 @@ export async function executeFunctionCallsInParallel(
 		sentFiles: options.sentFiles,
 	};
 
-	const toolPromises = functionCalls.map((fc) => {
-		const toolContext: ToolExecutionContext = {
-			...baseContext,
-			onProgress: (progress) => {
-				void emit({ type: "tool-progress", toolName: fc.name, progress, step });
-			},
-			emitArtifact: (artifact) => {
-				void emit({ type: "media-generated", media: [artifact] });
-			},
-		};
-		return executeSingleToolCall(fc, toolContext);
+	const makeContext = (fc: RawFunctionCall): ToolExecutionContext => ({
+		...baseContext,
+		onProgress: (progress) => {
+			void emit({ type: "tool-progress", toolName: fc.name, progress, step });
+		},
+		emitArtifact: (artifact) => {
+			void emit({ type: "media-generated", media: [artifact] });
+		},
 	});
 
-	return Promise.all(toolPromises);
+	const results: unknown[] = new Array(functionCalls.length);
+	let i = 0;
+
+	while (i < functionCalls.length) {
+		const fc = functionCalls[i];
+		if (!fc) break;
+
+		if (toolRegistry.isMutatingTool(fc.name)) {
+			results[i] = await executeSingleToolCall(fc, makeContext(fc));
+			i++;
+			continue;
+		}
+
+		const batch = collectReadOnlyBatch(functionCalls, i);
+		const batchResults = await Promise.all(
+			batch.map((item) => executeSingleToolCall(item, makeContext(item))),
+		);
+		for (let j = 0; j < batchResults.length; j++) {
+			results[i + j] = batchResults[j];
+		}
+		i += batch.length;
+	}
+
+	return results;
 }

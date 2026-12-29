@@ -2,6 +2,7 @@ export interface RawFunctionCall {
 	id?: string;
 	name: string;
 	args?: Record<string, unknown>;
+	parseError?: string;
 }
 
 interface ModelResponseLike {
@@ -9,15 +10,26 @@ interface ModelResponseLike {
 	choices?: unknown[];
 }
 
-function parseToolCallArgs(rawArgs?: string): Record<string, unknown> {
-	if (!rawArgs) return {};
+function parseToolCallArgs(rawArgs?: string): {
+	args: Record<string, unknown>;
+	parseError?: string;
+} {
+	if (!rawArgs?.trim()) return { args: {} };
 	try {
 		const parsed = JSON.parse(rawArgs);
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? (parsed as Record<string, unknown>)
-			: { value: parsed };
-	} catch {
-		return { raw: rawArgs };
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			return { args: parsed as Record<string, unknown> };
+		}
+		return {
+			args: {},
+			parseError: "Tool arguments must be a JSON object.",
+		};
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return {
+			args: {},
+			parseError: `Malformed JSON arguments: ${msg}`,
+		};
 	}
 }
 
@@ -47,10 +59,12 @@ export function extractFunctionCalls(
 			const tc = rawToolCalls[i];
 			const name = tc?.function?.name;
 			if (!name) continue;
+			const parsed = parseToolCallArgs(tc.function?.arguments);
 			calls.push({
 				id: tc.id?.trim() || `call_${i}_${name}_${Date.now()}`,
 				name,
-				args: parseToolCallArgs(tc.function?.arguments),
+				args: parsed.args,
+				parseError: parsed.parseError,
 			});
 		}
 		return calls;

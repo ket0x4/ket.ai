@@ -14,6 +14,7 @@ services:
       - ./system.txt:/app/system.txt:ro
       - ./data:/app/data:rw
       - ./logs:/app/logs:rw
+      - sandbox-workspaces:/tmp/sandboxes:rw
     depends_on:
       - ket-sandbox
 
@@ -31,6 +32,7 @@ services:
     volumes:
       - sandbox-pip-cache:/home/sandboxuser/.cache/pip:rw
       - sandbox-bun-cache:/home/sandboxuser/.bun/install/cache:rw
+      - sandbox-workspaces:/tmp/sandboxes:rw
     deploy:
       resources:
         limits:
@@ -41,6 +43,7 @@ services:
 volumes:
   sandbox-pip-cache:
   sandbox-bun-cache:
+  sandbox-workspaces:
 
 networks:
   default:

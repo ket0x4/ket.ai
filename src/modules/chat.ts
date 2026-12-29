@@ -205,7 +205,6 @@ async function resolveRepliedDocument(
 				chatIdStr,
 				docContext.fileName,
 				downloadResult.buffer,
-				docContext.isText,
 			).catch((e) => {
 				logger.warn(`[Chat] Failed to stage replied document in workspace:`, e);
 			});

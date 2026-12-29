@@ -1,12 +1,5 @@
 import { handleCancel } from "./handlers/cancel";
 import { handleExecute } from "./handlers/execute";
-import {
-	handleWorkspaceList,
-	handleWorkspaceRead,
-	handleWorkspaceReset,
-	handleWorkspaceSearch,
-	handleWorkspaceWrite,
-} from "./handlers/workspace";
 import { PORT } from "./lib/config";
 
 export type { ArtifactType, GeneratedArtifact } from "./lib/types";
@@ -33,26 +26,6 @@ Bun.serve({
 
 		if (req.method === "POST" && url.pathname === "/execute/cancel") {
 			return handleCancel(req);
-		}
-
-		if (req.method === "POST" && url.pathname === "/workspace/read") {
-			return handleWorkspaceRead(req);
-		}
-
-		if (req.method === "POST" && url.pathname === "/workspace/write") {
-			return handleWorkspaceWrite(req);
-		}
-
-		if (req.method === "POST" && url.pathname === "/workspace/list") {
-			return handleWorkspaceList(req);
-		}
-
-		if (req.method === "POST" && url.pathname === "/workspace/search") {
-			return handleWorkspaceSearch(req);
-		}
-
-		if (req.method === "POST" && url.pathname === "/workspace/reset") {
-			return handleWorkspaceReset(req);
 		}
 
 		return Response.json({ error: "Not found" }, { status: 404 });

@@ -37,6 +37,8 @@ ${memoryListText}`;
 					description: "List of memory IDs to delete",
 				},
 				"You are an automated data maintenance service. Analyze stored memories and identify redundant or contradictory memory IDs for deletion. Return strictly JSON.",
+				undefined,
+				{ chatId, callType: "memory" },
 			);
 
 			if (Array.isArray(idsToDelete) && idsToDelete.length > 0) {

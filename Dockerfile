@@ -26,8 +26,11 @@ WORKDIR /app
 ENV TZ=Europe/Istanbul
 
 # Copy the compiled standalone binary and static assets from stage 1
-COPY --from=builder /app/ket /app/ket
-COPY --from=builder /app/public /app/public
+COPY --from=builder --chown=1000:1000 /app/ket /app/ket
+COPY --from=builder --chown=1000:1000 /app/public /app/public
+
+# Align numeric UID/GID with sandboxuser (1000:1000) for the shared workspace volume
+USER 1000:1000
 
 # The bot expects config.json, system.txt, bot.db, and logs directory in /app (mapped via volumes)
 CMD ["/app/ket"]

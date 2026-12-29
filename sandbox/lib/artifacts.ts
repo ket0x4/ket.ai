@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync, statSync, type Stats } from "node:fs";
+import { readdirSync, type Stats, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { MAX_ARTIFACTS_COUNT, MAX_ARTIFACT_SIZE_BYTES } from "./config";
 import type { ArtifactType, GeneratedArtifact } from "./types";
 
-export const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }> = {
+const ARTIFACT_MIME_MAP: Record<string, { mimeType: string; type: ArtifactType }> = {
 	// Images
 	".png": { mimeType: "image/png", type: "image" },
 	".jpg": { mimeType: "image/jpeg", type: "image" },
@@ -167,12 +167,10 @@ export function detectGeneratedArtifacts(
 				continue;
 			}
 
-			const fileBuffer = readFileSync(join(workspaceDir, item.file));
 			artifacts.push({
 				filename: item.file,
 				mimeType: item.entry.mimeType,
 				type: item.entry.type,
-				data: fileBuffer.toString("base64"),
 				sizeBytes: item.stats.size,
 			});
 

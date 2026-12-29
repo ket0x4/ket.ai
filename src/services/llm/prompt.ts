@@ -11,8 +11,6 @@ function loadSystemPrompt(): string {
 		if (IS_TEST) {
 			return TEST_SYSTEM_PROMPT;
 		}
-		// Throwing (instead of process.exit) still aborts startup, but through a
-		// normal error path with a stack trace instead of a silent hard exit.
 		throw new Error(
 			`FATAL: ${SYSTEM_PROMPT_FILE} not found! Bot cannot function without a system prompt.`,
 		);
@@ -35,31 +33,28 @@ function buildToolAvailabilityRule(enabledTools: Iterable<string>): string {
 	const available = list.length
 		? list.map((t) => `\`${t}\``).join(", ")
 		: "none";
-	return `\n\n### ACTIVE TOOLS (authoritative) ###\nToday's date: ${new Date().toISOString().slice(0, 10)} (UTC). Enabled tools: ${available}. Never claim to use a tool not in this list.`;
+	return `\n\n### ACTIVE TOOLS (authoritative) ###\nEnabled tools: ${available}. Never claim to use a tool not in this list.`;
 }
 
+/**
+ * Builds the strictly static, KV/prefix-cacheable system instruction.
+ * Volatile per-turn context (date, group chat log, RAG memories, attached
+ * document preview) is placed in the trailing user turn instead so provider
+ * and local KV caches stay warm across turns.
+ */
 export function getSystemInstruction(
 	personaPrompt?: string,
 	enabledTools?: Iterable<string>,
-	contextSections?: string[],
 ): string {
-	const sections = [
-		systemPrompt,
-		enabledTools
-			? buildToolAvailabilityRule(enabledTools)
-			: `\n\nToday's date: ${new Date().toISOString().slice(0, 10)} (UTC).`,
-	];
-	if (contextSections && contextSections.length > 0) {
-		for (const section of contextSections) {
-			if (section.trim()) {
-				sections.push(`\n\n${section.trim()}`);
-			}
-		}
-	}
-	const base = sections.join("");
+	const sections = [systemPrompt];
 
-	if (!personaPrompt?.trim()) {
-		return base;
+	if (personaPrompt?.trim()) {
+		sections.push(`\n\n### ACTIVE PERSONA ###\n${personaPrompt.trim()}`);
 	}
-	return `${base}\n\n### ACTIVE PERSONA ###\n${personaPrompt.trim()}`;
+
+	if (enabledTools) {
+		sections.push(buildToolAvailabilityRule(enabledTools));
+	}
+
+	return sections.join("");
 }

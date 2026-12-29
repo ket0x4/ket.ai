@@ -15,6 +15,7 @@ import type {
 	FunctionDeclaration,
 	ToolExecutionContext,
 } from "./types";
+import { validateAndCoerceToolArgs } from "./validation";
 
 class ToolRegistry {
 	private readonly tools: Map<string, AgentTool> = new Map();
@@ -92,30 +93,49 @@ class ToolRegistry {
 		return total;
 	}
 
-	public getFunctionDeclarations(): FunctionDeclaration[] {
-		return this.getAllTools().map((t) => ({
-			name: t.name,
-			description: t.description,
-			parameters: t.parameters,
-		}));
+	public isMutatingTool(name: string): boolean {
+		return Boolean(this.getTool(name)?.mutatesState);
+	}
+
+	public getFunctionDeclarations(options?: {
+		includeWorkspaceTools?: boolean;
+	}): FunctionDeclaration[] {
+		const includeWorkspace = options?.includeWorkspaceTools ?? true;
+		return this.getAllTools()
+			.filter((t) => includeWorkspace || t.category !== "workspace")
+			.map((t) => ({
+				name: t.name,
+				description: t.description,
+				parameters: t.parameters,
+			}));
 	}
 
 	public async executeTool(
 		name: string,
 		args: Record<string, unknown>,
 		context?: ToolExecutionContext,
+		parseError?: string,
 	): Promise<unknown> {
 		const tool = this.getTool(name);
 		if (!tool) {
 			logger.error(`[ToolRegistry] Tool '${name}' requested but not available`);
 			return { error: `Tool '${name}' is not registered or is disabled.` };
 		}
+
+		const validation = validateAndCoerceToolArgs(tool, args, parseError);
+		if (!validation.ok) {
+			logger.warn(
+				`[ToolRegistry] Validation failed for '${name}': ${validation.result.details.join("; ")}`,
+			);
+			return validation.result;
+		}
+
 		try {
 			logger.info(
 				`[ToolRegistry] Executing tool '${name}' with args:`,
-				JSON.stringify(args),
+				JSON.stringify(validation.args),
 			);
-			return await tool.execute(args, context);
+			return await tool.execute(validation.args, context);
 		} catch (error) {
 			const err = error instanceof Error ? error : new Error(String(error));
 			logger.error(`[ToolRegistry] Error executing tool '${name}':`, err);

@@ -36,7 +36,11 @@ export function loadConfig(raw: ConfigJson): LoadedConfig {
 		keyof typeof configSchema
 	>) {
 		const field = configSchema[key] as FieldMeta<unknown>;
-		const value = field.coerce(raw[field.json]);
+		const rawVal = raw[field.json];
+		const value =
+			rawVal === undefined && field.default !== undefined
+				? field.default
+				: field.coerce(rawVal);
 
 		if (value === undefined) {
 			errors.push(`${field.json}: missing or invalid`);

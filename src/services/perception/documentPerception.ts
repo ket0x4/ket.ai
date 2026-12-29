@@ -1,6 +1,6 @@
 import {
 	type WriteWorkspaceFileResult,
-	writeWorkspaceFile,
+	writeWorkspaceBuffer,
 } from "../../agent/tools/workspaceTools";
 import logger from "../../utils/logger";
 
@@ -36,17 +36,12 @@ export function sanitizeDocumentFilename(rawFilename?: string): string {
 	return cleaned || "document.bin";
 }
 
-/**
- * Heuristically checks whether a buffer is UTF-8 text or binary.
- */
-function isLikelyTextBuffer(buffer: Buffer): boolean {
-	const len = Math.min(buffer.length, 1024);
+export function isBinaryBuffer(buffer: Buffer, maxProbeBytes = 1024): boolean {
+	const len = Math.min(buffer.length, maxProbeBytes);
 	for (let i = 0; i < len; i++) {
-		if (buffer[i] === 0) {
-			return false;
-		}
+		if (buffer[i] === 0) return true;
 	}
-	return true;
+	return false;
 }
 
 function classifyDocument(
@@ -79,7 +74,7 @@ function classifyDocument(
 			lowerMime.includes("json") ||
 			lowerMime.includes("javascript") ||
 			lowerMime.includes("xml") ||
-			isLikelyTextBuffer(buffer));
+			!isBinaryBuffer(buffer));
 
 	return { isText, isPdf, isImage, isAudio, isSpreadsheet };
 }
@@ -91,24 +86,12 @@ export async function stageDocumentInWorkspace(
 	sessionId: string,
 	filename: string,
 	buffer: Buffer,
-	isText: boolean,
 ): Promise<WriteWorkspaceFileResult> {
-	const encoding = isText ? "utf-8" : "base64";
-	const content = isText ? buffer.toString("utf-8") : buffer.toString("base64");
-
 	logger.info(
-		`[DocumentPerception] Staging '${filename}' (${buffer.length} bytes, encoding: ${encoding}) into session workspace '${sessionId}'...`,
+		`[DocumentPerception] Staging '${filename}' (${buffer.length} bytes) directly into shared session workspace '${sessionId}'...`,
 	);
 
-	return writeWorkspaceFile(
-		{
-			filename,
-			content,
-			sessionId,
-			encoding,
-		},
-		{ sessionId },
-	);
+	return writeWorkspaceBuffer(sessionId, filename, buffer);
 }
 
 /**

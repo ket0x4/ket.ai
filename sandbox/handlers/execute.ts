@@ -78,7 +78,6 @@ function buildExecutionResult(input: ExecutionResultInput): {
 		input.targetFiles,
 		notes,
 	);
-	const generatedImages = generatedArtifacts.filter((a) => a.type === "image");
 
 	const stdoutTruncated = truncateOutput(input.result.stdout);
 	const stderrTruncated = truncateOutput(totalStderr);
@@ -118,7 +117,6 @@ function buildExecutionResult(input: ExecutionResultInput): {
 		executionTimeMs: durationMs,
 		installedPackages: input.installedPackages,
 		artifacts: generatedArtifacts.length > 0 ? generatedArtifacts : undefined,
-		images: generatedImages.length > 0 ? generatedImages : undefined,
 		errorHint,
 		truncated: stdoutTruncated.truncated || stderrTruncated.truncated,
 		notes: notes.length > 0 ? notes : undefined,

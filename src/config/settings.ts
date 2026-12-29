@@ -20,6 +20,7 @@ export interface BotSettingsUpdate {
 	sandbox_url?: string;
 	sandbox_timeout_ms?: number;
 	max_agent_steps?: number;
+	max_context_tokens?: number;
 	log_level?: LogLevel;
 }
 
@@ -34,6 +35,7 @@ export interface BotSettingsSnapshot {
 	enable_code_execution: boolean;
 	enable_fetch_url: boolean;
 	max_agent_steps: number;
+	max_context_tokens: number;
 	log_level: LogLevel;
 }
 

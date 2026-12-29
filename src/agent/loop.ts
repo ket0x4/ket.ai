@@ -1,5 +1,10 @@
 import { CONFIG } from "../config";
 import { openAiProvider } from "../services/llm/openAiProvider";
+import { getSystemInstruction } from "../services/llm/prompt";
+import {
+	calibrateCharsPerToken,
+	fitMessagesToContextWindow,
+} from "../services/llm/tokenBudget";
 import type { ChatMessage } from "../services/llm/types";
 import logger from "../utils/logger";
 import type { AgentEvent, AgentEventHandler } from "./events";
@@ -8,145 +13,29 @@ import {
 	type ToolExecutionOptions,
 } from "./executor";
 import { extractFunctionCalls, type RawFunctionCall } from "./functionCalls";
+import { toolRegistry } from "./registry";
 import type { FunctionDeclaration } from "./types";
 
-type AgentLoopOptions = ToolExecutionOptions;
+interface AgentLoopOptions extends ToolExecutionOptions {
+	userId?: number;
+}
 
 /** Provider-agnostic generation config for the whole loop. */
 interface AgentLoopConfig {
 	systemInstruction?: string;
+	personaPrompt?: string;
 	maxOutputTokens?: number;
 	tools?: FunctionDeclaration[];
+	/** Enables session-sticky workspace tool unlocking when code runs mid-loop. */
+	dynamicWorkspaceTools?: boolean;
+	initialWorkspaceUnlocked?: boolean;
 }
 
 const BLOCKING_FINISH_REASONS = new Set(["content_filter"]);
-
-const COMPACT_TEXT_LIMIT = 1500;
-const COMPACT_TOOL_RESULT_LIMIT = 800;
-const COMPACT_TOOL_FIELD_LIMIT = 400;
-const COMPACT_KEEP_RECENT_TURNS = 4;
-const COMPACTED_MARKER = "[...compacted...]";
-
-const TRUNCATED_RESULT_FIELDS = [
-	"stdout",
-	"stderr",
-	"content",
-	"text",
-	"summary",
-] as const;
+const WORKSPACE_UNLOCK_TRIGGERS = new Set(["execute_code", "execute_bash"]);
 
 function generateTraceId(): string {
 	return `trace_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
-
-// --- Context compaction -----------------------------------------------------
-
-function compactTextValue(text: string): string {
-	if (text.length <= COMPACT_TEXT_LIMIT || text.endsWith(COMPACTED_MARKER)) {
-		return text;
-	}
-	return `${text.slice(0, COMPACT_TEXT_LIMIT)}\n${COMPACTED_MARKER}`;
-}
-
-function shrinkToolResultObject(
-	result: Record<string, unknown>,
-): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(result)) {
-		if (k === "system_note" || k === "results" || k === "matches") continue;
-		if (
-			typeof v === "string" &&
-			(TRUNCATED_RESULT_FIELDS as readonly string[]).includes(k) &&
-			v.length > COMPACT_TOOL_FIELD_LIMIT
-		) {
-			out[k] = `${v.slice(0, COMPACT_TOOL_FIELD_LIMIT)}...${COMPACTED_MARKER}`;
-		} else {
-			out[k] = v;
-		}
-	}
-	return out;
-}
-
-/** Compacts oversized tool-result payloads from older turns. */
-function compactToolMessage(msg: ChatMessage): ChatMessage {
-	const serialized = msg.content ?? "";
-	if (
-		serialized.length <= COMPACT_TOOL_RESULT_LIMIT ||
-		serialized.includes(COMPACTED_MARKER)
-	) {
-		return msg;
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(serialized);
-	} catch {
-		return {
-			...msg,
-			content: `${serialized.slice(0, COMPACT_TOOL_FIELD_LIMIT)}...${COMPACTED_MARKER}`,
-		};
-	}
-
-	const compactedResult =
-		parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? shrinkToolResultObject(parsed as Record<string, unknown>)
-			: `${serialized.slice(0, COMPACT_TOOL_FIELD_LIMIT)}...${COMPACTED_MARKER}`;
-
-	return { ...msg, content: JSON.stringify(compactedResult) };
-}
-
-function compactMessage(msg: ChatMessage, shrinkText: boolean): ChatMessage {
-	if (msg.role === "tool") return compactToolMessage(msg);
-
-	if (shrinkText && typeof msg.content === "string") {
-		const nextContent = compactTextValue(msg.content);
-		return nextContent === msg.content ? msg : { ...msg, content: nextContent };
-	}
-	return msg;
-}
-
-function estimateMessageChars(msg: ChatMessage): number {
-	if (typeof msg.content === "string") return msg.content.length;
-	// Avoid stringifying base64 media buffers.
-	return msg.media ? 256 : 0;
-}
-
-function estimateMessagesChars(messages: ChatMessage[]): number {
-	let total = 0;
-	for (const msg of messages) {
-		total += estimateMessageChars(msg);
-		if (Array.isArray(msg.toolCalls)) {
-			for (const fc of msg.toolCalls) {
-				try {
-					total += JSON.stringify(fc.args ?? {}).length;
-				} catch {
-					// ignore unserializable args
-				}
-			}
-		}
-	}
-	return total;
-}
-
-/**
- * Proactively compacts tool results and long text older than the most recent
- * turns so multi-step loops do not re-send kilobytes of stale context on every
- * subsequent step.
- */
-function compactMessages(
-	messages: ChatMessage[],
-	maxChars: number,
-	keepRecentTurns: number = COMPACT_KEEP_RECENT_TURNS,
-): ChatMessage[] {
-	if (messages.length <= keepRecentTurns + 1) return messages;
-
-	const shrinkText = estimateMessagesChars(messages) > maxChars;
-	const cutoff = Math.max(1, messages.length - keepRecentTurns);
-	const compacted = [...messages];
-	for (let i = 1; i < cutoff; i++) {
-		compacted[i] = compactMessage(compacted[i], shrinkText);
-	}
-	return compacted;
 }
 
 // --- Tool-call governance ---------------------------------------------------
@@ -235,25 +124,41 @@ function partitionToolCalls(
 	return { toRun, responses, suppressed };
 }
 
-function resultIsFailure(result: unknown): boolean {
+function inspectResultFailure(result: unknown): {
+	failed: boolean;
+	isValidationError: boolean;
+} {
 	if (!result || typeof result !== "object" || Array.isArray(result)) {
-		return false;
+		return { failed: false, isValidationError: false };
 	}
-	const record = result as { error?: unknown; success?: unknown };
-	return Boolean(record.error) || record.success === false;
+	const record = result as {
+		error?: unknown;
+		success?: unknown;
+		validation_error?: unknown;
+	};
+	const failed = Boolean(record.error) || record.success === false;
+	return { failed, isValidationError: Boolean(record.validation_error) };
 }
 
 function trackFailures(
 	ranResults: unknown[],
 	toRun: RawFunctionCall[],
 	failureCounts: Map<string, number>,
+	validationGraceUsed: Set<string>,
 ): string[] {
 	const notes: string[] = [];
 
 	ranResults.forEach((result, index) => {
 		const name = toRun[index]?.name || "unknown";
-		if (!resultIsFailure(result)) {
+		const { failed, isValidationError } = inspectResultFailure(result);
+		if (!failed) {
 			failureCounts.set(name, 0);
+			validationGraceUsed.delete(name);
+			return;
+		}
+		// Allow 1 free self-correction retry on argument validation errors
+		if (isValidationError && !validationGraceUsed.has(name)) {
+			validationGraceUsed.add(name);
 			return;
 		}
 		const failures = (failureCounts.get(name) || 0) + 1;
@@ -313,12 +218,13 @@ interface ToolStepInput {
 	traceId: string;
 	callCounts: Map<string, number>;
 	failureCounts: Map<string, number>;
+	validationGraceUsed: Set<string>;
 	dispatch: (event: AgentEvent) => Promise<void>;
 }
 
 async function processToolStep(
 	input: ToolStepInput,
-): Promise<{ aborted: boolean; ranAny: boolean }> {
+): Promise<{ aborted: boolean; ranAny: boolean; unlockedWorkspace: boolean }> {
 	const {
 		messages,
 		functionCalls,
@@ -329,10 +235,10 @@ async function processToolStep(
 		traceId,
 		callCounts,
 		failureCounts,
+		validationGraceUsed,
 		dispatch,
 	} = input;
 
-	// Record the model turn: preamble text (if any) plus the requested calls.
 	messages.push({
 		role: "assistant",
 		content: response.text || null,
@@ -363,7 +269,16 @@ async function processToolStep(
 		responses.set(fc, buildToolMessage(fc, ranResults[index]));
 	});
 
-	const notices = trackFailures(ranResults, toRun, failureCounts);
+	const unlockedWorkspace = toRun.some((fc) =>
+		WORKSPACE_UNLOCK_TRIGGERS.has(fc.name),
+	);
+
+	const notices = trackFailures(
+		ranResults,
+		toRun,
+		failureCounts,
+		validationGraceUsed,
+	);
 	const remaining = maxSteps - step;
 	if (remaining <= 2) {
 		notices.push(
@@ -394,6 +309,7 @@ async function processToolStep(
 	return {
 		aborted: Boolean(stepOptions.signal?.aborted),
 		ranAny: toRun.length > 0,
+		unlockedWorkspace,
 	};
 }
 
@@ -415,33 +331,52 @@ function makeEventDispatcher(
 
 async function generateFinalSummary(
 	messages: ChatMessage[],
-	config: AgentLoopConfig,
-	signal?: AbortSignal,
+	systemInstruction: string | undefined,
+	options: AgentLoopOptions,
+	charsPerToken?: number,
 ): Promise<string> {
-	const result = await openAiProvider.chat(messages, {
-		systemInstruction: config.systemInstruction,
+	const fitted = fitMessagesToContextWindow(messages, {
+		systemInstruction,
+		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
+		maxOutputTokens: 1024,
+		maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
+		charsPerToken,
+	});
+	const result = await openAiProvider.chat(fitted.messages, {
+		systemInstruction,
 		maxTokens: 1024,
-		signal,
+		signal: options.signal,
+		usageContext: {
+			chatId: options.chatId,
+			userId: options.userId,
+			callType: "summary",
+		},
 	});
 	return result.text;
 }
 
 async function finalizeAfterToolExecution(
 	messages: ChatMessage[],
-	config: AgentLoopConfig,
+	systemInstruction: string | undefined,
 	responseText: string,
 	executedTools: boolean,
-	signal: AbortSignal | undefined,
+	options: AgentLoopOptions,
 	traceId: string,
+	charsPerToken?: number,
 ): Promise<string> {
-	if (responseText || !executedTools || signal?.aborted) {
+	if (responseText || !executedTools || options.signal?.aborted) {
 		return responseText;
 	}
 	try {
 		logger.info(
 			`[Agent:${traceId}] Generating final summary after tool execution...`,
 		);
-		return await generateFinalSummary(messages, config, signal);
+		return await generateFinalSummary(
+			messages,
+			systemInstruction,
+			options,
+			charsPerToken,
+		);
 	} catch (err) {
 		logger.warn(`[Agent:${traceId}] Error generating final summary:`, err);
 		return responseText;
@@ -470,11 +405,160 @@ function resolveLoopOptions(options: AgentLoopOptions): {
 	return { traceId, stepOptions: { ...options, traceId, sentFiles } };
 }
 
+function resolveStepToolsAndSystem(
+	config: AgentLoopConfig,
+	workspaceUnlocked: boolean,
+): {
+	tools: FunctionDeclaration[] | undefined;
+	systemInstruction: string | undefined;
+} {
+	if (!config.dynamicWorkspaceTools) {
+		return {
+			tools: config.tools,
+			systemInstruction: config.systemInstruction,
+		};
+	}
+	const declarations = toolRegistry.getFunctionDeclarations({
+		includeWorkspaceTools: workspaceUnlocked,
+	});
+	const tools = declarations.length > 0 ? declarations : undefined;
+	const systemInstruction = getSystemInstruction(
+		config.personaPrompt,
+		tools ? tools.map((t) => t.name) : undefined,
+	);
+	return { tools, systemInstruction };
+}
+
+interface LoopState {
+	responseText: string;
+	executedTools: boolean;
+	retriedBlockedResponse: boolean;
+	stallCount: number;
+	workspaceUnlocked: boolean;
+	charsPerToken?: number;
+	activeTools?: FunctionDeclaration[];
+	activeSystemInstruction?: string;
+	callCounts: Map<string, number>;
+	failureCounts: Map<string, number>;
+	validationGraceUsed: Set<string>;
+}
+
+async function runSingleStep(
+	step: number,
+	maxSteps: number,
+	messages: ChatMessage[],
+	config: AgentLoopConfig,
+	stepOptions: AgentLoopOptions,
+	traceId: string,
+	state: LoopState,
+	dispatch: (event: AgentEvent) => Promise<void>,
+): Promise<"continue" | "break" | "abort"> {
+	await dispatch({ type: "step-start", step, maxSteps });
+
+	const tools = state.activeTools;
+	const systemInstruction = state.activeSystemInstruction;
+	const maxOut = config.maxOutputTokens ?? 2048;
+
+	const fitted = fitMessagesToContextWindow(messages, {
+		systemInstruction,
+		tools,
+		maxContextTokens: CONFIG.MAX_CONTEXT_TOKENS,
+		maxOutputTokens: maxOut,
+		maxCharsFallback: CONFIG.AGENT_CONTEXT_MAX_CHARS,
+		charsPerToken: state.charsPerToken,
+	});
+	if (fitted.droppedTurns > 0) {
+		logger.info(
+			`[Agent:${traceId}] Context guard dropped ${fitted.droppedTurns} older message(s) (est. ${fitted.estimatedTokens} tokens <= ${CONFIG.MAX_CONTEXT_TOKENS}).`,
+		);
+	}
+
+	const response = await openAiProvider.chat(fitted.messages, {
+		tools,
+		systemInstruction,
+		maxTokens: maxOut,
+		signal: stepOptions.signal,
+		usageContext: {
+			chatId: stepOptions.chatId,
+			userId: stepOptions.userId,
+			callType: step > 1 || state.executedTools ? "agent" : "chat",
+		},
+	});
+
+	if (response.usage?.promptTokens) {
+		const calibrated = calibrateCharsPerToken(
+			fitted.totalChars,
+			fitted.mediaCount,
+			response.usage.promptTokens,
+		);
+		if (calibrated) state.charsPerToken = calibrated;
+	}
+
+	const functionCalls = extractFunctionCalls(response);
+	if (functionCalls.length === 0) {
+		const turn = resolveNoToolTurn(
+			response,
+			traceId,
+			step,
+			state.retriedBlockedResponse,
+		);
+		state.responseText = turn.text;
+		if (turn.retry) {
+			state.retriedBlockedResponse = true;
+			return "continue";
+		}
+		state.executedTools = false;
+		return "break";
+	}
+
+	state.executedTools = true;
+	logger.info(
+		`[Agent:${traceId}] Model requested ${functionCalls.length} tool call(s) at step ${step}`,
+	);
+
+	const { aborted, ranAny, unlockedWorkspace } = await processToolStep({
+		messages,
+		functionCalls,
+		response,
+		stepOptions,
+		step,
+		maxSteps,
+		traceId,
+		callCounts: state.callCounts,
+		failureCounts: state.failureCounts,
+		validationGraceUsed: state.validationGraceUsed,
+		dispatch,
+	});
+
+	if (
+		unlockedWorkspace &&
+		!state.workspaceUnlocked &&
+		config.dynamicWorkspaceTools
+	) {
+		state.workspaceUnlocked = true;
+		const next = resolveStepToolsAndSystem(config, true);
+		state.activeTools = next.tools;
+		state.activeSystemInstruction = next.systemInstruction;
+		logger.info(
+			`[Agent:${traceId}] Unlocked workspace tools for remaining steps in session.`,
+		);
+	}
+
+	if (aborted) return "abort";
+
+	state.stallCount = ranAny ? 0 : state.stallCount + 1;
+	if (state.stallCount >= 2) {
+		logger.warn(
+			`[Agent:${traceId}] Stalled on duplicate tool calls; ending loop early.`,
+		);
+		return "break";
+	}
+	return "continue";
+}
+
 /**
- * Runs the multi-step agent loop: model call → tool execution → repeat, until
+ * Runs the multi-step agent loop: model call -> tool execution -> repeat, until
  * the model produces a final text answer or the step budget is exhausted.
- * All provider specifics (wire format, retries, thinking config) live inside
- * the selected `LlmProvider`.
  */
 export async function runAgentLoop(
 	messages: ChatMessage[],
@@ -485,84 +569,49 @@ export async function runAgentLoop(
 	const { traceId, stepOptions } = resolveLoopOptions(options);
 	const maxSteps = CONFIG.MAX_AGENT_STEPS;
 	const dispatch = makeEventDispatcher(options.onEvent, traceId);
-	const provider = openAiProvider;
 
-	let responseText = "";
-	let executedTools = false;
-	let retriedBlockedResponse = false;
-	let stallCount = 0;
+	const initialUnlocked = Boolean(config.initialWorkspaceUnlocked);
+	const initial = resolveStepToolsAndSystem(config, initialUnlocked);
 
-	const callCounts = new Map<string, number>();
-	const failureCounts = new Map<string, number>();
+	const state: LoopState = {
+		responseText: "",
+		executedTools: false,
+		retriedBlockedResponse: false,
+		stallCount: 0,
+		workspaceUnlocked: initialUnlocked,
+		activeTools: initial.tools,
+		activeSystemInstruction: initial.systemInstruction,
+		callCounts: new Map<string, number>(),
+		failureCounts: new Map<string, number>(),
+		validationGraceUsed: new Set<string>(),
+	};
 
 	for (let step = 1; step <= maxSteps; step++) {
 		if (signal?.aborted) {
 			logger.info(`[Agent:${traceId}] Aborted before step ${step}.`);
-			return responseText;
+			return state.responseText;
 		}
-
-		await dispatch({ type: "step-start", step, maxSteps });
-
-		const compacted = compactMessages(messages, CONFIG.AGENT_CONTEXT_MAX_CHARS);
-		const response = await provider.chat(compacted, {
-			tools: config.tools,
-			systemInstruction: config.systemInstruction,
-			maxTokens: config.maxOutputTokens,
-			signal,
-		});
-
-		const functionCalls = extractFunctionCalls(response);
-		if (functionCalls.length === 0) {
-			const turn = resolveNoToolTurn(
-				response,
-				traceId,
-				step,
-				retriedBlockedResponse,
-			);
-			responseText = turn.text;
-			if (turn.retry) {
-				retriedBlockedResponse = true;
-				continue;
-			}
-			executedTools = false;
-			break;
-		}
-
-		executedTools = true;
-		logger.info(
-			`[Agent:${traceId}] Model requested ${functionCalls.length} tool call(s) at step ${step}`,
-		);
-
-		const { aborted, ranAny } = await processToolStep({
-			messages,
-			functionCalls,
-			response,
-			stepOptions,
+		const outcome = await runSingleStep(
 			step,
 			maxSteps,
+			messages,
+			config,
+			stepOptions,
 			traceId,
-			callCounts,
-			failureCounts,
+			state,
 			dispatch,
-		});
-
-		if (aborted) return responseText;
-
-		stallCount = ranAny ? 0 : stallCount + 1;
-		if (stallCount >= 2) {
-			logger.warn(
-				`[Agent:${traceId}] Stalled on duplicate tool calls; ending loop early.`,
-			);
-			break;
-		}
+		);
+		if (outcome === "abort") return state.responseText;
+		if (outcome === "break") break;
 	}
 
 	return finalizeAfterToolExecution(
 		messages,
-		config,
-		responseText,
-		executedTools,
-		signal,
+		state.activeSystemInstruction,
+		state.responseText,
+		state.executedTools,
+		stepOptions,
 		traceId,
+		state.charsPerToken,
 	);
 }

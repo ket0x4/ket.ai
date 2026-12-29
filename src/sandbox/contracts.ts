@@ -4,7 +4,6 @@ type SandboxArtifactType = "image" | "document" | "video" | "audio";
 interface SandboxArtifact {
 	filename: string;
 	mimeType: string;
-	data: string;
 	sizeBytes: number;
 	type: SandboxArtifactType;
 }
@@ -31,7 +30,6 @@ export interface SandboxExecuteResponse {
 	executionTimeMs: number;
 	installedPackages?: string[];
 	artifacts?: SandboxArtifact[];
-	images?: SandboxArtifact[];
 	errorHint?: string;
 	truncated?: boolean;
 	error?: string;

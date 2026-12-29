@@ -117,6 +117,78 @@ const MemorySummary: FC<{
 	);
 };
 
+const TokenUsageCard: FC<{
+	stats: StatsResponse | null;
+}> = ({ stats }) => {
+	const usage = stats?.tokenUsage;
+	const usage24h = stats?.tokenUsage24h;
+	if (!usage) return null;
+
+	const cachePct = Math.round((usage.cacheHitRate || 0) * 100);
+	const cachePct24h = Math.round((usage24h?.cacheHitRate || 0) * 100);
+	const callTypes = Object.entries(usage.byCallType || {}).sort(
+		(a, b) => b[1].promptTokens - a[1].promptTokens,
+	);
+
+	return (
+		<Card>
+			<CardHeader className="flex-row items-center justify-between py-3">
+				<CardTitle>Token usage</CardTitle>
+				<span className="font-mono text-xs text-muted-foreground tnum">
+					{formatCount(usage.totalCalls)} calls
+				</span>
+			</CardHeader>
+			<CardContent className="space-y-3 pt-3">
+				<div className="grid grid-cols-3 gap-2 text-xs">
+					<div>
+						<div className="text-[11px] text-muted-foreground">Prompt</div>
+						<div className="font-mono font-medium tnum">
+							{formatCount(usage.promptTokens)}
+						</div>
+					</div>
+					<div>
+						<div className="text-[11px] text-muted-foreground">Completion</div>
+						<div className="font-mono font-medium tnum">
+							{formatCount(usage.completionTokens)}
+						</div>
+					</div>
+					<div>
+						<div className="text-[11px] text-muted-foreground">Cache hit</div>
+						<div className="font-mono font-medium tnum">
+							{cachePct}% ({formatCount(usage.cachedTokens)})
+						</div>
+					</div>
+				</div>
+
+				{callTypes.length > 0 && (
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-3 text-[11px] text-muted-foreground">
+						{callTypes.map(([type, entry]) => (
+							<span key={type} className="font-mono tnum">
+								{type}:{" "}
+								{formatCount(entry.promptTokens + entry.completionTokens)}
+							</span>
+						))}
+					</div>
+				)}
+
+				{usage24h && usage24h.totalCalls > 0 && (
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2.5 text-[11px] text-muted-foreground">
+						<span className="font-mono tnum">
+							24h:{" "}
+							{formatCount(usage24h.promptTokens + usage24h.completionTokens)}{" "}
+							tok
+						</span>
+						<span className="font-mono tnum">
+							{formatCount(usage24h.totalCalls)} calls
+						</span>
+						<span className="font-mono tnum">{cachePct24h}% cached</span>
+					</div>
+				)}
+			</CardContent>
+		</Card>
+	);
+};
+
 const ActiveGroupsCard: FC<{
 	topChats?: StatsResponse["topChats"];
 	onNavigateToGroups: () => void;
@@ -238,6 +310,8 @@ export const DashboardTab: FC<DashboardTabProps> = ({
 			</div>
 
 			{role !== "user" && <MemorySummary stats={stats} role={role} />}
+
+			{role !== "user" && <TokenUsageCard stats={stats} />}
 
 			<ActiveGroupsCard
 				topChats={stats?.topChats}

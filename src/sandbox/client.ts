@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { CONFIG } from "../config";
 import type {
 	SandboxExecuteRequest,
@@ -55,19 +56,61 @@ function getUrl(endpoint: string): string {
 	return `${CONFIG.SANDBOX_URL.replace(/\/+$/, "")}${endpoint}`;
 }
 
+function cancelRemoteExecution(executionId: string): void {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 3_000);
+	fetch(getUrl("/execute/cancel"), {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ executionId }),
+		signal: controller.signal,
+	})
+		.catch(() => {})
+		.finally(() => clearTimeout(timer));
+}
+
 async function fetchSandbox(
 	endpoint: string,
 	body: unknown,
 	accept?: string,
 	externalSignal?: AbortSignal,
+	executionId?: string,
 ): Promise<{ response: Response; cleanup: () => void }> {
 	const controller = new AbortController();
 	const budgetMs = resolveClientTimeoutMs(body);
 	let timedOut = false;
+	let cancelSent = false;
+
+	const triggerCancel = () => {
+		if (executionId && !cancelSent) {
+			cancelSent = true;
+			cancelRemoteExecution(executionId);
+		}
+	};
+
+	const onExternalAbort = () => {
+		triggerCancel();
+	};
+
+	if (externalSignal) {
+		if (externalSignal.aborted) {
+			triggerCancel();
+		} else {
+			externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+		}
+	}
+
 	const timeoutId = setTimeout(() => {
 		timedOut = true;
+		triggerCancel();
 		controller.abort();
 	}, budgetMs);
+
+	const cleanup = () => {
+		clearTimeout(timeoutId);
+		externalSignal?.removeEventListener("abort", onExternalAbort);
+	};
+
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
@@ -91,29 +134,11 @@ async function fetchSandbox(
 				response.status,
 			);
 		}
-		return { response, cleanup: () => clearTimeout(timeoutId) };
+		return { response, cleanup };
 	} catch (err) {
-		clearTimeout(timeoutId);
+		cleanup();
 		if (timedOut) throw new SandboxTimeoutError(budgetMs);
 		throw err;
-	}
-}
-
-export async function requestJson<T>(
-	endpoint: string,
-	body: Record<string, unknown>,
-	signal?: AbortSignal,
-): Promise<T> {
-	const { response, cleanup } = await fetchSandbox(
-		endpoint,
-		body,
-		undefined,
-		signal,
-	);
-	try {
-		return (await response.json()) as T;
-	} finally {
-		cleanup();
 	}
 }
 
@@ -125,14 +150,23 @@ async function executeCode(
 	request: SandboxExecuteRequest,
 	signal?: AbortSignal,
 ): Promise<SandboxExecuteResponse> {
-	return requestJson<SandboxExecuteResponse>(
+	const executionId = request.executionId || `exec_${randomUUID()}`;
+	const { response, cleanup } = await fetchSandbox(
 		"/execute",
 		{
 			...request,
+			executionId,
 			stream: false,
 		},
+		undefined,
 		signal,
+		executionId,
 	);
+	try {
+		return (await response.json()) as SandboxExecuteResponse;
+	} finally {
+		cleanup();
+	}
 }
 
 async function executeStream(
@@ -140,11 +174,13 @@ async function executeStream(
 	callbacks: SandboxExecuteCallbacks = {},
 	signal?: AbortSignal,
 ): Promise<SandboxExecuteResponse> {
+	const executionId = request.executionId || `exec_${randomUUID()}`;
 	const { response, cleanup } = await fetchSandbox(
 		"/execute",
-		{ ...request, stream: true },
+		{ ...request, executionId, stream: true },
 		"text/event-stream",
 		signal,
+		executionId,
 	);
 
 	try {
@@ -184,7 +220,6 @@ export function isSandboxConnectionError(error: unknown): boolean {
 	return (
 		lower.includes("econnrefused") ||
 		lower.includes("fetch failed") ||
-		lower.includes("aborterror") ||
 		lower.includes("unable to connect") ||
 		lower.includes("connection refused") ||
 		lower.includes("failed to connect")

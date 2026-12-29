@@ -86,6 +86,11 @@ function getOwnerStats(): Response {
 	const topChats = formatTopChats(rawTopChats);
 
 	const memUsage = process.memoryUsage();
+	const since24h = Math.floor(Date.now() / 1000) - 86_400;
+	const tokenUsage = Repository.getTokenUsageSummary();
+	const tokenUsage24h = Repository.getTokenUsageSummary({
+		sinceUnix: since24h,
+	});
 
 	return jsonResponse({
 		role: "owner",
@@ -99,6 +104,8 @@ function getOwnerStats(): Response {
 		uptimeSeconds: Math.floor(process.uptime()),
 		memoryUsageMb: Math.round((memUsage.heapUsed / 1024 / 1024) * 100) / 100,
 		model: CONFIG.OPENAI_MODEL,
+		tokenUsage,
+		tokenUsage24h,
 	});
 }
 
@@ -150,6 +157,15 @@ function getAdminStats(adminChatIds: string[]): Response {
 	}>;
 	const topChats = formatTopChats(rawTopChats);
 
+	const since24h = Math.floor(Date.now() / 1000) - 86_400;
+	const tokenUsage = Repository.getTokenUsageSummary({
+		chatIds: adminChatIds,
+	});
+	const tokenUsage24h = Repository.getTokenUsageSummary({
+		chatIds: adminChatIds,
+		sinceUnix: since24h,
+	});
+
 	return jsonResponse({
 		role: "admin",
 		managedGroupsCount: adminChatIds.length,
@@ -157,6 +173,8 @@ function getAdminStats(adminChatIds: string[]): Response {
 		totalMemories: memoriesRow?.count || 0,
 		categoryStats,
 		topChats,
+		tokenUsage,
+		tokenUsage24h,
 	});
 }
 

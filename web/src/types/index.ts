@@ -33,6 +33,23 @@ interface TopChat {
 	message_count: number;
 }
 
+interface TokenUsageSummary {
+	totalCalls: number;
+	promptTokens: number;
+	completionTokens: number;
+	cachedTokens: number;
+	cacheHitRate: number;
+	byCallType: Record<
+		string,
+		{
+			calls: number;
+			promptTokens: number;
+			completionTokens: number;
+			cachedTokens: number;
+		}
+	>;
+}
+
 export interface StatsResponse {
 	role: UserRole;
 	totalChats?: number;
@@ -47,6 +64,8 @@ export interface StatsResponse {
 	topChats?: TopChat[];
 	managedGroupsCount?: number;
 	totalGroups?: number;
+	tokenUsage?: TokenUsageSummary;
+	tokenUsage24h?: TokenUsageSummary;
 }
 
 export type MemoryCategory = "PROFILE" | "DYNAMIC" | "TEMPORARY";
@@ -103,6 +122,7 @@ export interface BotSettings {
 	enable_spontaneous_replies?: boolean;
 	chat_history_limit?: number;
 	max_agent_steps?: number;
+	max_context_tokens?: number;
 	log_level?: string;
 	enable_code_execution?: boolean;
 	enable_fetch_url?: boolean;
