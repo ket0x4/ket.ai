@@ -16,6 +16,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # Install essential CLI utilities, ffmpeg, aria2 (aria2c), and fonts for plotting
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    sudo \
     curl \
     wget \
     aria2 \
@@ -58,8 +59,10 @@ RUN pip install --no-cache-dir \
 # Install Patchright Chromium headless browser with minimal dependencies
 RUN patchright install --with-deps chromium
 
-# Create unprivileged sandbox user and cache directories
+# Create unprivileged sandbox user with passwordless apt-get access and cache directories
 RUN useradd -m -u 1000 -s /bin/bash sandboxuser && \
+    echo "sandboxuser ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt" > /etc/sudoers.d/sandboxuser-apt && \
+    chmod 0440 /etc/sudoers.d/sandboxuser-apt && \
     mkdir -p /tmp/sandboxes /home/sandboxuser/app /home/sandboxuser/.cache/pip /home/sandboxuser/.cache/uv /home/sandboxuser/.bun /ms-playwright && \
     chown -R sandboxuser:sandboxuser /tmp/sandboxes /home/sandboxuser /ms-playwright && \
     chown -R sandboxuser:sandboxuser /usr/local/lib/python3.12/site-packages /usr/local/bin

@@ -272,7 +272,7 @@ export const codeExecutionTool: AgentTool<
 > = {
 	name: "execute_code",
 	description:
-		"Run Python 3.12, JS, TS, or Bash in Linux sandbox (internet, persistent workspace). Preinstalled — Py: requests,httpx,bs4,lxml,curl_cffi,patchright(chromium ready),numpy,pandas,polars,matplotlib,seaborn,pillow,sympy,scipy,openpyxl,xlsxwriter,reportlab,tabulate,yfinance,duckdb,uv; CLI: bash,bun,curl,wget,aria2c,jq,git,unzip,ffmpeg. Pass packages only for unlisted Py(uv)/JS(bun) libs; no apt/root.",
+		"Run Python 3.12, JS, TS, or Bash in Linux sandbox (internet, persistent workspace). Preinstalled — Py: requests,httpx,bs4,lxml,curl_cffi,patchright(chromium ready),numpy,pandas,polars,matplotlib,seaborn,pillow,sympy,scipy,openpyxl,xlsxwriter,reportlab,tabulate,yfinance,duckdb,uv; CLI: bash,bun,curl,wget,aria2c,jq,git,unzip,ffmpeg. Pass packages only for unlisted Py(uv)/JS(bun) libs; sudo apt-get available for missing CLI tools.",
 	mutatesState: true,
 	parameters: {
 		type: "OBJECT",
