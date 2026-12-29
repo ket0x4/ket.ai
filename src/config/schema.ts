@@ -199,6 +199,7 @@ export const configSchema = {
 	SANDBOX_URL: stringField({
 		json: "sandbox_url",
 		updatable: true,
+		exposed: true,
 	}),
 	SANDBOX_WORKSPACE_DIR: stringField({
 		json: "sandbox_workspace_dir",
@@ -210,6 +211,7 @@ export const configSchema = {
 		max: 300000,
 		integer: true,
 		updatable: true,
+		exposed: true,
 	}),
 	MAX_AGENT_STEPS: numberField({
 		json: "max_agent_steps",

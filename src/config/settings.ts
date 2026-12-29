@@ -36,6 +36,8 @@ export interface BotSettingsSnapshot {
 	chat_history_limit: number;
 	enable_code_execution: boolean;
 	enable_fetch_url: boolean;
+	sandbox_url: string;
+	sandbox_timeout_ms: number;
 	max_agent_steps: number;
 	max_context_tokens: number;
 	enable_prompt_cache_key: boolean;

@@ -124,6 +124,7 @@ const TokenUsageCard: FC<{
 	const usage24h = stats?.tokenUsage24h;
 	if (!usage) return null;
 
+	const totalTokens = usage.promptTokens + usage.completionTokens;
 	const cachePct = Math.round((usage.cacheHitRate || 0) * 100);
 	const cachePct24h = Math.round((usage24h?.cacheHitRate || 0) * 100);
 	const callTypes = Object.entries(usage.byCallType || {}).sort(
@@ -135,11 +136,32 @@ const TokenUsageCard: FC<{
 			<CardHeader className="flex-row items-center justify-between py-3">
 				<CardTitle>Token usage</CardTitle>
 				<span className="font-mono text-xs text-muted-foreground tnum">
-					{formatCount(usage.totalCalls)} calls
+					{formatCount(totalTokens)} tok · {formatCount(usage.totalCalls)} calls
 				</span>
 			</CardHeader>
 			<CardContent className="space-y-3 pt-3">
+				<div className="space-y-1.5">
+					<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+						<span>KV / Prompt cache hit</span>
+						<span className="font-mono text-foreground tnum">
+							{cachePct}% ({formatCount(usage.cachedTokens)} cached)
+						</span>
+					</div>
+					<div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+						<div
+							style={{ width: `${Math.min(100, Math.max(0, cachePct))}%` }}
+							className="h-full bg-primary"
+						/>
+					</div>
+				</div>
+
 				<div className="grid grid-cols-3 gap-2 text-xs">
+					<div>
+						<div className="text-[11px] text-muted-foreground">Total</div>
+						<div className="font-mono font-medium tnum">
+							{formatCount(totalTokens)}
+						</div>
+					</div>
 					<div>
 						<div className="text-[11px] text-muted-foreground">Prompt</div>
 						<div className="font-mono font-medium tnum">
@@ -150,12 +172,6 @@ const TokenUsageCard: FC<{
 						<div className="text-[11px] text-muted-foreground">Completion</div>
 						<div className="font-mono font-medium tnum">
 							{formatCount(usage.completionTokens)}
-						</div>
-					</div>
-					<div>
-						<div className="text-[11px] text-muted-foreground">Cache hit</div>
-						<div className="font-mono font-medium tnum">
-							{cachePct}% ({formatCount(usage.cachedTokens)})
 						</div>
 					</div>
 				</div>

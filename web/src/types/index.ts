@@ -128,6 +128,8 @@ export interface BotSettings {
 	log_level?: string;
 	enable_code_execution?: boolean;
 	enable_fetch_url?: boolean;
+	sandbox_url?: string;
+	sandbox_timeout_ms?: number;
 }
 
 export interface LogEntry {

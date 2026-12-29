@@ -38,14 +38,124 @@ function escapeHtml(text: string): string {
 		.replace(/>/g, "&gt;");
 }
 
+function splitTableRow(line: string): string[] {
+	const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+	return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparatorLine(line: string): boolean {
+	const trimmed = line.trim();
+	if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+	const cells = splitTableRow(trimmed);
+	return (
+		cells.length >= 2 && cells.every((cell) => /^:?-{2,}:?$/.test(cell.trim()))
+	);
+}
+
+function stripInlineMarkdownForTable(cell: string): string {
+	return cell
+		.replace(/\*\*(.*?)\*\*/g, "$1")
+		.replace(/__(.*?)__/g, "$1")
+		.replace(/`([^`]+)`/g, "$1")
+		.replace(/~~(.*?)~~/g, "$1")
+		.trim();
+}
+
+function formatAlignedAsciiTable(rawLines: string[]): string {
+	const rows = rawLines
+		.filter((_, idx) => idx !== 1) // skip separator row
+		.map((line) => splitTableRow(line).map(stripInlineMarkdownForTable));
+
+	const colCount = Math.max(...rows.map((r) => r.length));
+	const widths = new Array<number>(colCount).fill(0);
+	for (const row of rows) {
+		for (let c = 0; c < colCount; c++) {
+			const val = row[c] ?? "";
+			if (val.length > widths[c]) widths[c] = val.length;
+		}
+	}
+
+	const formatRow = (row: string[]) =>
+		widths
+			.map((w, c) => (row[c] ?? "").padEnd(w, " "))
+			.join(" | ")
+			.trimEnd();
+
+	const header = formatRow(rows[0] ?? []);
+	const divider = widths.map((w) => "─".repeat(Math.max(2, w))).join("─┼─");
+	const body = rows.slice(1).map(formatRow);
+
+	return [header, divider, ...body].join("\n");
+}
+
+function extractMarkdownTables(text: string, blocksOut: string[]): string {
+	const lines = text.split("\n");
+	const out: string[] = [];
+	let i = 0;
+
+	while (i < lines.length) {
+		const curr = lines[i] ?? "";
+		const next = lines[i + 1] ?? "";
+		if (
+			curr.includes("|") &&
+			i + 1 < lines.length &&
+			isTableSeparatorLine(next)
+		) {
+			const tableLines = [curr, next];
+			let j = i + 2;
+			while (j < lines.length) {
+				const candidate = lines[j] ?? "";
+				if (!candidate.trim() || !candidate.includes("|")) break;
+				tableLines.push(candidate);
+				j++;
+			}
+			const rendered = escapeHtml(formatAlignedAsciiTable(tableLines));
+			const placeholder = `@@@TABLEBLOCK${blocksOut.length}@@@`;
+			blocksOut.push(`<pre>${rendered}</pre>`);
+			out.push(placeholder);
+			i = j;
+			continue;
+		}
+		out.push(curr);
+		i++;
+	}
+
+	return out.join("\n");
+}
+
+function convertBlockquotes(text: string): string {
+	const lines = text.split("\n");
+	const out: string[] = [];
+	let quoteBuffer: string[] = [];
+
+	const flushQuote = () => {
+		if (quoteBuffer.length === 0) return;
+		out.push(`<blockquote>${quoteBuffer.join("\n")}</blockquote>`);
+		quoteBuffer = [];
+	};
+
+	for (const line of lines) {
+		const match = line.match(/^&gt;\s?(.*)$/);
+		if (match) {
+			quoteBuffer.push(match[1] ?? "");
+		} else {
+			flushQuote();
+			out.push(line);
+		}
+	}
+	flushQuote();
+	return out.join("\n");
+}
+
 /**
- * Converts standard Markdown (fenced code blocks, inline code, bold, italic, strikethrough, links)
- * to Telegram-compatible HTML entities with full syntax highlighting and robust error resilience.
+ * Converts standard Markdown (code blocks, tables, headers, blockquotes,
+ * horizontal rules, lists, inline code, bold, italic, strikethrough, links)
+ * to Telegram-compatible HTML entities.
  */
 export function markdownToTelegramHtml(markdown: string): string {
 	if (!markdown?.trim()) return "";
 
-	// Step 1: Extract and replace code blocks with unique placeholders
+	// Step 1: Extract fenced code blocks into placeholders
 	const codeBlocks: string[] = [];
 	let text = markdown.replace(
 		/```([a-zA-Z0-9_#+-]*)\n?([\s\S]*?)```/g,
@@ -64,7 +174,11 @@ export function markdownToTelegramHtml(markdown: string): string {
 		},
 	);
 
-	// Step 2: Extract and replace inline code with unique placeholders
+	// Step 2: Extract Markdown tables into aligned monospace <pre> blocks
+	const tableBlocks: string[] = [];
+	text = extractMarkdownTables(text, tableBlocks);
+
+	// Step 3: Extract inline code into placeholders
 	const inlineCodes: string[] = [];
 	text = text.replace(/`([^`\n]+)`/g, (_match, code) => {
 		const escapedCode = escapeHtml(code);
@@ -73,37 +187,35 @@ export function markdownToTelegramHtml(markdown: string): string {
 		return placeholder;
 	});
 
-	// Step 3: Escape HTML entities in the remaining normal text
+	// Step 4: Escape HTML entities in remaining normal text
 	text = escapeHtml(text);
 
-	// Step 4: Convert Markdown formatting in normal text
-	// 4a. Bold: **text** or __text__
+	// Step 5: Block-level conversions (horizontal rules, headers, lists, blockquotes)
+	text = text.replace(/^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/gm, "────────────");
+	text = text.replace(/^#{1,6}[ \t]+(.+?)[ \t]*#*$/gm, "<b>$1</b>");
+	text = text.replace(/^([ \t]*)[-*][ \t]+/gm, "$1• ");
+	text = convertBlockquotes(text);
+
+	// Step 6: Inline Markdown formatting
 	text = text.replace(/\*\*(.*?)\*\*/g, "<b>$1</b>");
 	text = text.replace(/__(.*?)__/g, "<b>$1</b>");
-
-	// 4b. Bold: *text* (word boundary or preceded/followed by space/punctuation)
 	text = text.replace(/(^|[\s(])\*([^*\n]+)\*([\s).,!?:]|$)/g, "$1<b>$2</b>$3");
-
-	// 4c. Italic: _text_ (word boundary or preceded/followed by space/punctuation)
 	text = text.replace(/(^|[\s(])_([^_\n]+)_([\s).,!?:]|$)/g, "$1<i>$2</i>$3");
-
-	// 4d. Strikethrough: ~~text~~
 	text = text.replace(/~~(.*?)~~/g, "<s>$1</s>");
-
-	// 4e. Links: [label](url)
 	text = text.replace(
 		/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
 		'<a href="$2">$1</a>',
 	);
 
-	// Step 5: Restore inline codes
+	// Step 7: Restore placeholders
 	for (let i = 0; i < inlineCodes.length; i++) {
-		text = text.replace(`@@@INLINECODE${i}@@@`, inlineCodes[i]);
+		text = text.replace(`@@@INLINECODE${i}@@@`, inlineCodes[i] ?? "");
 	}
-
-	// Step 6: Restore code blocks
+	for (let i = 0; i < tableBlocks.length; i++) {
+		text = text.replace(`@@@TABLEBLOCK${i}@@@`, tableBlocks[i] ?? "");
+	}
 	for (let i = 0; i < codeBlocks.length; i++) {
-		text = text.replace(`@@@CODEBLOCK${i}@@@`, codeBlocks[i]);
+		text = text.replace(`@@@CODEBLOCK${i}@@@`, codeBlocks[i] ?? "");
 	}
 
 	return text;
