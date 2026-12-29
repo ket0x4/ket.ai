@@ -450,11 +450,6 @@ async function runSingleStep(
 		promptCacheKey: config.promptCacheKey,
 		maxTokens: maxOut,
 		signal: stepOptions.signal,
-		onTextDelta: stepOptions.onEvent
-			? (text) => {
-					void dispatch({ type: "text-delta", text });
-				}
-			: undefined,
 		usageContext: {
 			chatId: stepOptions.chatId,
 			userId: stepOptions.userId,

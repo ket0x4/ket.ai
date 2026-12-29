@@ -2,7 +2,6 @@ import type { Context } from "grammy";
 import type { AgentEventHandler } from "../../agent/events";
 import type { ToolProgressUpdate } from "../../agent/types";
 import logger from "../../utils/logger";
-import { stripEmoji } from "../../utils/text";
 
 export interface ToolNotifier {
 	onEvent: AgentEventHandler;
@@ -88,16 +87,7 @@ function extractRecentStdoutSnippet(fullStdout?: string, maxLines = 3): string {
 		.join("\n");
 }
 
-function formatStreamPreview(accumulated: string): string | null {
-	const preview = stripEmoji(
-		accumulated.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ""),
-	).trim();
-	if (preview.length < 24) return null;
-	return preview.length > 3900 ? `${preview.slice(0, 3900)}...` : preview;
-}
-
 const EDIT_THROTTLE_MS = 3500;
-const MIN_STREAM_DELTA_CHARS = 80;
 
 function extractRetryAfterMs(err: unknown): number | null {
 	const rec = err as {
@@ -120,7 +110,6 @@ export function createToolNotifier(
 	let currentBaseStatus = "";
 	let currentStdout = "";
 	let lastEditTime = 0;
-	let lastRenderedLength = 0;
 	let rateLimitedUntil = 0;
 	let throttleTimer: ReturnType<typeof setTimeout> | null = null;
 	let latestRenderedText = "";
@@ -133,7 +122,6 @@ export function createToolNotifier(
 		if (Date.now() < rateLimitedUntil) return;
 		const textToSend = latestRenderedText;
 		lastEditTime = Date.now();
-		lastRenderedLength = textToSend.length;
 		try {
 			await ctx.api.editMessageText(ctx.chat.id, statusMessageId, textToSend);
 		} catch (e) {
@@ -149,16 +137,8 @@ export function createToolNotifier(
 		}
 	};
 
-	const queueUpdate = (newText: string, force = false) => {
+	const queueUpdate = (newText: string) => {
 		if (isCleanedUp || Date.now() < rateLimitedUntil) return;
-		if (
-			!force &&
-			statusMessageId &&
-			Math.abs(newText.length - lastRenderedLength) < MIN_STREAM_DELTA_CHARS
-		) {
-			latestRenderedText = newText;
-			return;
-		}
 		latestRenderedText = newText;
 		const now = Date.now();
 		const elapsed = now - lastEditTime;
@@ -192,7 +172,7 @@ export function createToolNotifier(
 			logger.info(
 				`${logPrefix} Updating tool status notification: "${currentBaseStatus}"`,
 			);
-			queueUpdate(currentBaseStatus, true);
+			queueUpdate(currentBaseStatus);
 			return;
 		}
 
@@ -237,45 +217,12 @@ export function createToolNotifier(
 		queueUpdate(fullMessage);
 	};
 
-	let isSendingInitialStream = false;
-
-	const handleTextDelta = async (accumulated: string): Promise<void> => {
-		if (isCleanedUp) return;
-		const rendered = formatStreamPreview(accumulated);
-		if (!rendered) return;
-
-		if (statusMessageId) {
-			queueUpdate(rendered);
-			return;
-		}
-		if (isSendingInitialStream) return;
-		isSendingInitialStream = true;
-		try {
-			const sentMsg = await ctx
-				.reply(
-					rendered,
-					replyToMessageId
-						? { reply_to_message_id: replyToMessageId }
-						: undefined,
-				)
-				.catch(() => null);
-			if (sentMsg && !isCleanedUp) {
-				statusMessageId = sentMsg.message_id;
-				lastEditTime = Date.now();
-			}
-		} finally {
-			isSendingInitialStream = false;
-		}
-	};
-
 	return {
 		onEvent: async (event) => {
 			if (event.type === "tool-call") {
 				await handleToolCall(event.toolName, event.args, event.step);
 			} else if (event.type === "tool-progress") {
 				await handleToolProgress(event.progress);
-			} else if (event.type === "text-delta") {
-				await handleTextDelta(event.text);
 			}
 			// "media-generated" events are handled by the caller (artifact delivery).
 		},

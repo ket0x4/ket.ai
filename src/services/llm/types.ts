@@ -36,7 +36,6 @@ export interface LlmChatOptions {
 	systemInstruction?: string;
 	promptCacheKey?: string;
 	usageContext?: LlmUsageContext;
-	onTextDelta?: (accumulatedText: string) => void;
 }
 
 export interface LlmChatResult {

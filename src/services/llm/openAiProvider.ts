@@ -214,109 +214,6 @@ function convertMessages(
 	return out;
 }
 
-interface StreamedToolCallAcc {
-	id: string;
-	name: string;
-	arguments: string;
-}
-
-function accumulateStreamedToolCalls(
-	toolCallAcc: Map<number, StreamedToolCallAcc>,
-	deltas: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta.ToolCall[],
-): void {
-	for (const tc of deltas) {
-		const existing = toolCallAcc.get(tc.index) ?? {
-			id: "",
-			name: "",
-			arguments: "",
-		};
-		if (tc.id) existing.id = tc.id;
-		if (tc.function?.name) existing.name += tc.function.name;
-		if (tc.function?.arguments) existing.arguments += tc.function.arguments;
-		toolCallAcc.set(tc.index, existing);
-	}
-}
-
-function finalizeStreamResult(
-	accumulatedText: string,
-	finishReason: string | null,
-	toolCallAcc: Map<number, StreamedToolCallAcc>,
-	rawUsage: OpenAI.Completions.CompletionUsage | undefined,
-	options: LlmChatOptions,
-): LlmChatResult {
-	const assembledToolCalls = [...toolCallAcc.entries()]
-		.sort((a, b) => a[0] - b[0])
-		.map(([, tc]) => ({
-			id: tc.id || undefined,
-			type: "function" as const,
-			function: { name: tc.name, arguments: tc.arguments },
-		}));
-
-	const syntheticChoices = [
-		{
-			finish_reason: finishReason,
-			message: {
-				role: "assistant",
-				content: accumulatedText || null,
-				tool_calls:
-					assembledToolCalls.length > 0 ? assembledToolCalls : undefined,
-			},
-		},
-	];
-
-	const toolCalls = extractFunctionCalls({ choices: syntheticChoices });
-	const usage = extractUsage(rawUsage);
-	recordUsage(usage, options.usageContext, "chat");
-	return {
-		text: accumulatedText.trim(),
-		toolCalls,
-		choices: syntheticChoices,
-		usage,
-	};
-}
-
-async function consumeChatStream(
-	client: OpenAI,
-	params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
-		prompt_cache_key?: string;
-	},
-	options: LlmChatOptions,
-): Promise<LlmChatResult> {
-	const stream = await client.chat.completions.create(
-		{ ...params, stream: true, stream_options: { include_usage: true } },
-		{ signal: options.signal },
-	);
-
-	let accumulatedText = "";
-	let finishReason: string | null = null;
-	let rawUsage: OpenAI.Completions.CompletionUsage | undefined;
-	const toolCallAcc = new Map<number, StreamedToolCallAcc>();
-
-	for await (const chunk of stream) {
-		if (chunk.usage) rawUsage = chunk.usage;
-		const choice = chunk.choices?.[0];
-		if (!choice) continue;
-		if (choice.finish_reason) finishReason = choice.finish_reason;
-
-		const delta = choice.delta;
-		if (delta?.tool_calls?.length) {
-			accumulateStreamedToolCalls(toolCallAcc, delta.tool_calls);
-		}
-		if (delta?.content) {
-			accumulatedText += delta.content;
-			if (toolCallAcc.size === 0) options.onTextDelta?.(accumulatedText);
-		}
-	}
-
-	return finalizeStreamResult(
-		accumulatedText,
-		finishReason,
-		toolCallAcc,
-		rawUsage,
-		options,
-	);
-}
-
 function buildChatParams(
 	messages: ChatMessage[],
 	options?: LlmChatOptions,
@@ -360,24 +257,6 @@ class OpenAiProvider implements LlmProvider {
 	): Promise<LlmChatResult> {
 		const client = getOpenAiClient();
 		const params = buildChatParams(messages, options);
-
-		// Stream only when tools are not active (or tool_choice is "none"):
-		// many OpenAI-compatible proxies/models mishandle streamed tool_calls,
-		// and streaming preambles before tool execution triggers Telegram 429s.
-		const canStream =
-			Boolean(options?.onTextDelta) &&
-			(!params.tools || params.tool_choice === "none");
-		if (canStream && options) {
-			try {
-				return await consumeChatStream(client, params, options);
-			} catch (err) {
-				if (options.signal?.aborted) throw err;
-				logger.warn(
-					"[OpenAI] Streaming failed; falling back to non-streaming:",
-					err instanceof Error ? err.message : String(err),
-				);
-			}
-		}
 
 		const completion = await runApiCall(
 			() => client.chat.completions.create(params, { signal: options?.signal }),
