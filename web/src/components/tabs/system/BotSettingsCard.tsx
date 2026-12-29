@@ -170,22 +170,6 @@ const ModelSettingsTab: FC<SectionProps> = ({ settings, onPatch }) => (
 			/>
 		</div>
 
-		<div className="space-y-1.5 sm:col-span-2">
-			<label
-				htmlFor="input-openai-apikey-sys"
-				className="text-xs text-muted-foreground"
-			>
-				Chat API key (leave blank to keep current)
-			</label>
-			<Input
-				id="input-openai-apikey-sys"
-				type="password"
-				placeholder="••••••••"
-				value={settings.openai_api_key ?? ""}
-				onChange={(e) => onPatch({ openai_api_key: e.target.value })}
-			/>
-		</div>
-
 		<div className="space-y-1.5">
 			<label
 				htmlFor="input-embedding-model-sys"
@@ -210,27 +194,15 @@ const ModelSettingsTab: FC<SectionProps> = ({ settings, onPatch }) => (
 			</label>
 			<Input
 				id="input-embedding-baseurl-sys"
-				placeholder="http://localhost:8080/v1"
+				placeholder="Defaults to chat base URL"
 				value={settings.openai_embedding_base_url ?? ""}
 				onChange={(e) => onPatch({ openai_embedding_base_url: e.target.value })}
 			/>
 		</div>
 
-		<div className="space-y-1.5 sm:col-span-2">
-			<label
-				htmlFor="input-embedding-apikey-sys"
-				className="text-xs text-muted-foreground"
-			>
-				Embedding API key (leave blank to keep current)
-			</label>
-			<Input
-				id="input-embedding-apikey-sys"
-				type="password"
-				placeholder="••••••••"
-				value={settings.openai_embedding_api_key ?? ""}
-				onChange={(e) => onPatch({ openai_embedding_api_key: e.target.value })}
-			/>
-		</div>
+		<p className="text-[11px] text-muted-foreground sm:col-span-2">
+			API keys and bot token are managed via <code>.env</code>.
+		</p>
 	</div>
 );
 
@@ -421,13 +393,8 @@ export const BotSettingsCard: FC = () => {
 	const { isLoading: isReindexing, execute: executeReindex } = useAsyncAction();
 
 	const applySnapshot = useCallback((data: BotSettings) => {
-		const normalized: BotSettings = {
-			...data,
-			openai_api_key: "",
-			openai_embedding_api_key: "",
-		};
-		setSavedSettings(normalized);
-		setSettings(normalized);
+		setSavedSettings(data);
+		setSettings(data);
 	}, []);
 
 	const loadSettings = useCallback(async () => {
@@ -460,12 +427,6 @@ export const BotSettingsCard: FC = () => {
 		for (const key of keys) {
 			const nextVal = settings[key];
 			if (nextVal === savedSettings[key]) continue;
-			if (
-				(key === "openai_api_key" || key === "openai_embedding_api_key") &&
-				!String(nextVal ?? "").trim()
-			) {
-				continue;
-			}
 			// biome-ignore lint/suspicious/noExplicitAny: dynamic key assignment on Partial<BotSettings>
 			(patch as any)[key] = nextVal;
 		}

@@ -1,5 +1,7 @@
+import type { ConfigJson } from "./load";
 import {
 	type Config,
+	type ConfigSection,
 	configSchema,
 	type FieldMeta,
 	type LogLevel,
@@ -10,10 +12,8 @@ export interface BotSettingsUpdate {
 	openai_fast_model?: string;
 	openai_vision_model?: string;
 	openai_base_url?: string;
-	openai_api_key?: string;
 	openai_embedding_model?: string;
 	openai_embedding_base_url?: string;
-	openai_embedding_api_key?: string;
 	default_reply_probability?: number;
 	enable_spontaneous_replies?: boolean;
 	chat_history_limit?: number;
@@ -60,8 +60,8 @@ export function snapshotSettings(config: Config): BotSettingsSnapshot {
 		keyof typeof configSchema
 	>) {
 		const field = configSchema[key] as FieldMeta<unknown>;
-		if (!field.exposed) continue;
-		snapshot[field.json] = config[key];
+		if (!field.exposed || !field.apiKey) continue;
+		snapshot[field.apiKey] = config[key];
 	}
 
 	return snapshot as unknown as BotSettingsSnapshot;
@@ -72,18 +72,33 @@ interface SettingsApplyResult {
 	errors: string[];
 }
 
+function setNestedValue(
+	raw: ConfigJson,
+	path: readonly [ConfigSection, string],
+	value: unknown,
+): void {
+	const [section, prop] = path;
+	const existing = raw[section];
+	const group =
+		existing && typeof existing === "object" && !Array.isArray(existing)
+			? (existing as Record<string, unknown>)
+			: {};
+	group[prop] = value;
+	raw[section] = group;
+}
+
 /**
- * Validates a settings patch and applies it to the in-memory config and raw
- * config record. Invalid values abort the whole patch.
+ * Validates a settings patch and applies it to the in-memory config and nested
+ * raw config record. Invalid values abort the whole patch.
  */
 export function applySettings(
 	config: Config,
-	raw: Record<string, unknown>,
+	raw: ConfigJson,
 	update: BotSettingsUpdate,
 ): SettingsApplyResult {
 	const pending: Array<{
 		key: keyof typeof configSchema;
-		json: string;
+		path: readonly [ConfigSection, string];
 		value: unknown;
 	}> = [];
 	const errors: string[] = [];
@@ -93,22 +108,22 @@ export function applySettings(
 		keyof typeof configSchema
 	>) {
 		const field = configSchema[key] as FieldMeta<unknown>;
-		if (!field.updatable) continue;
-		if (!(field.json in updateRecord)) continue;
+		if (!field.updatable || !field.apiKey || !field.path) continue;
+		if (!(field.apiKey in updateRecord)) continue;
 
-		const value = field.coerce(updateRecord[field.json]);
+		const value = field.coerce(updateRecord[field.apiKey]);
 		if (value === undefined) {
-			errors.push(`${field.json}: missing or invalid`);
+			errors.push(`${field.apiKey}: missing or invalid`);
 			continue;
 		}
 
 		const validationError = field.validate?.(value);
 		if (validationError) {
-			errors.push(`${field.json}: ${validationError}`);
+			errors.push(`${field.apiKey}: ${validationError}`);
 			continue;
 		}
 
-		pending.push({ key, json: field.json, value });
+		pending.push({ key, path: field.path, value });
 	}
 
 	if (errors.length > 0) return { changed: false, errors };
@@ -119,7 +134,7 @@ export function applySettings(
 	for (const item of pending) {
 		if (configRecord[item.key] === item.value) continue;
 		configRecord[item.key] = item.value;
-		raw[item.json] = item.value;
+		setNestedValue(raw, item.path, item.value);
 		changed = true;
 	}
 

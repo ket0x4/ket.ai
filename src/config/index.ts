@@ -10,14 +10,16 @@ import {
 } from "./settings";
 
 const rawConfig = readConfigJson();
-const { config, errors } = loadConfig(rawConfig);
+const { config, errors, unknownKeys } = loadConfig(rawConfig);
 
 if (errors.length > 0) {
-	console.error("FATAL: Invalid configuration. Fix config.json and restart:");
+	console.error(
+		"FATAL: Invalid configuration. Fix .env / config.json and restart:",
+	);
 	for (const error of errors) {
 		console.error(`  - ${error}`);
 	}
-	console.error("See config.example.json for the required values.");
+	console.error("See .env.example and config.example.json for valid keys.");
 	process.exit(1);
 }
 
@@ -27,6 +29,12 @@ export const CONFIG: Config & { MESSAGES: Messages } = {
 };
 
 logger.bindConfig(() => CONFIG);
+
+if (unknownKeys.length > 0) {
+	logger.warn(
+		`[Config] Ignored ${unknownKeys.length} unknown/legacy key(s) in config.json: [${unknownKeys.join(", ")}] (will be stripped on next settings save).`,
+	);
+}
 
 export type { BotSettingsUpdate };
 

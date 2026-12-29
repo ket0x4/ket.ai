@@ -12,23 +12,37 @@ export interface McpServerConfig {
 	timeout_ms?: number;
 }
 
+export type ConfigSection =
+	| "telegram"
+	| "llm"
+	| "chat"
+	| "tools"
+	| "server"
+	| "logging";
+
 export interface FieldMeta<T> {
-	/** Key used in config.json. */
-	json: string;
-	/** Reads a value from config.json. undefined means missing or invalid. */
+	/** Nested `[section, key]` path in `config.json` (omitted for `.env`-only secrets). */
+	path?: readonly [ConfigSection, string];
+	/** Environment variable name for `.env`-only secrets (never read from `config.json`). */
+	env?: string;
+	/** Flat key exposed/accepted by the Mini App settings API (when `exposed` or `updatable`). */
+	apiKey?: string;
+	/** Reads and coerces a raw value. `undefined` means missing or invalid. */
 	coerce: (raw: unknown) => T | undefined;
-	/** Optional default when the key is absent from config.json. */
+	/** Default value when absent. */
 	default?: T;
 	/** Accepted by the owner settings update API. */
 	updatable?: boolean;
 	/** Included in the owner settings snapshot. */
 	exposed?: boolean;
-	/** Startup validation. Return an error message to abort. */
+	/** Startup/update validation. Return an error message to reject. */
 	validate?: (value: T) => string | undefined;
 }
 
 interface StringFieldOptions {
-	json: string;
+	path?: readonly [ConfigSection, string];
+	env?: string;
+	apiKey?: string;
 	default?: string;
 	updatable?: boolean;
 	exposed?: boolean;
@@ -44,7 +58,9 @@ function stringField(options: StringFieldOptions): FieldMeta<string> {
 	};
 
 	return {
-		json: options.json,
+		path: options.path,
+		env: options.env,
+		apiKey: options.apiKey,
 		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
@@ -52,9 +68,13 @@ function stringField(options: StringFieldOptions): FieldMeta<string> {
 	};
 }
 
-function stringListField(options: { json: string }): FieldMeta<string[]> {
+function stringListField(options: {
+	path: readonly [ConfigSection, string];
+	default?: string[];
+}): FieldMeta<string[]> {
 	return {
-		json: options.json,
+		path: options.path,
+		default: options.default,
 		coerce: (raw) =>
 			Array.isArray(raw)
 				? raw
@@ -65,7 +85,8 @@ function stringListField(options: { json: string }): FieldMeta<string[]> {
 }
 
 interface NumberFieldOptions {
-	json: string;
+	path: readonly [ConfigSection, string];
+	apiKey?: string;
 	default?: number;
 	min?: number;
 	max?: number;
@@ -91,7 +112,8 @@ function numberField(options: NumberFieldOptions): FieldMeta<number> {
 	};
 
 	return {
-		json: options.json,
+		path: options.path,
+		apiKey: options.apiKey,
 		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
@@ -101,7 +123,8 @@ function numberField(options: NumberFieldOptions): FieldMeta<number> {
 }
 
 interface BooleanFieldOptions {
-	json: string;
+	path: readonly [ConfigSection, string];
+	apiKey?: string;
 	default?: boolean;
 	updatable?: boolean;
 	exposed?: boolean;
@@ -156,10 +179,10 @@ function parseMcpServerEntry(entry: unknown): McpServerConfig | null {
 }
 
 function mcpServerListField(options: {
-	json: string;
+	path: readonly [ConfigSection, string];
 }): FieldMeta<McpServerConfig[]> {
 	return {
-		json: options.json,
+		path: options.path,
 		default: [],
 		coerce: (raw) => {
 			if (!Array.isArray(raw)) return undefined;
@@ -175,7 +198,8 @@ function mcpServerListField(options: {
 
 function booleanField(options: BooleanFieldOptions): FieldMeta<boolean> {
 	return {
-		json: options.json,
+		path: options.path,
+		apiKey: options.apiKey,
 		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
@@ -183,175 +207,112 @@ function booleanField(options: BooleanFieldOptions): FieldMeta<boolean> {
 	};
 }
 
-interface EnumFieldOptions<T extends string> {
-	json: string;
+const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
+
+function enumField<T extends string>(options: {
+	path: readonly [ConfigSection, string];
+	apiKey?: string;
 	values: readonly T[];
+	default?: T;
 	updatable?: boolean;
 	exposed?: boolean;
-}
-
-function enumField<T extends string>(
-	options: EnumFieldOptions<T>,
-): FieldMeta<T> {
-	const parse = (raw: unknown): T | undefined => {
-		if (typeof raw !== "string") return undefined;
-		const normalized = raw.trim().toLowerCase();
-		return options.values.includes(normalized as T)
-			? (normalized as T)
-			: undefined;
-	};
-
+}): FieldMeta<T> {
 	return {
-		json: options.json,
+		path: options.path,
+		apiKey: options.apiKey,
+		default: options.default,
 		updatable: options.updatable,
 		exposed: options.exposed,
-		coerce: parse,
+		coerce: (raw) =>
+			typeof raw === "string" && options.values.includes(raw as T)
+				? (raw as T)
+				: undefined,
 	};
 }
 
+/**
+ * Single source of truth for every config field:
+ * - Secrets are loaded strictly from `.env` (`env: ...`).
+ * - App settings are organized into 6 clean sections in `config.json` (`path: [section, key]`)
+ *   with sensible defaults so `config.json` stays minimal and readable.
+ */
 export const configSchema = {
-	TELEGRAM_BOT_TOKEN: stringField({ json: "telegram_bot_token" }),
-	OPENAI_API_KEY: stringField({
-		json: "openai_api_key",
-		updatable: true,
+	// --- Secrets (.env only) ---
+	TELEGRAM_BOT_TOKEN: stringField({ env: "TELEGRAM_BOT_TOKEN" }),
+	OPENAI_API_KEY: stringField({ env: "OPENAI_API_KEY" }),
+	OPENAI_EMBEDDING_API_KEY: stringField({
+		env: "OPENAI_EMBEDDING_API_KEY",
+		default: "",
+		allowEmpty: true,
 	}),
+	SANDBOX_AUTH_TOKEN: stringField({
+		env: "SANDBOX_AUTH_TOKEN",
+		default: "",
+		allowEmpty: true,
+	}),
+
+	// --- telegram ---
+	BOT_OWNER_ID: numberField({
+		path: ["telegram", "owner_id"],
+		min: 1,
+		integer: true,
+	}),
+	ALLOWED_CHAT_IDS: stringListField({
+		path: ["telegram", "allowed_chat_ids"],
+		default: [],
+	}),
+
+	// --- llm ---
 	OPENAI_BASE_URL: stringField({
-		json: "openai_base_url",
+		path: ["llm", "base_url"],
+		apiKey: "openai_base_url",
 		updatable: true,
 		exposed: true,
 	}),
 	OPENAI_MODEL: stringField({
-		json: "openai_model",
+		path: ["llm", "model"],
+		apiKey: "openai_model",
 		updatable: true,
 		exposed: true,
 	}),
 	OPENAI_FAST_MODEL: stringField({
-		json: "openai_fast_model",
+		path: ["llm", "fast_model"],
+		apiKey: "openai_fast_model",
 		default: "",
 		updatable: true,
 		exposed: true,
 		allowEmpty: true,
 	}),
 	OPENAI_VISION_MODEL: stringField({
-		json: "openai_vision_model",
+		path: ["llm", "vision_model"],
+		apiKey: "openai_vision_model",
+		default: "",
+		updatable: true,
+		exposed: true,
+		allowEmpty: true,
+	}),
+	OPENAI_EMBEDDING_BASE_URL: stringField({
+		path: ["llm", "embedding_base_url"],
+		apiKey: "openai_embedding_base_url",
 		default: "",
 		updatable: true,
 		exposed: true,
 		allowEmpty: true,
 	}),
 	OPENAI_EMBEDDING_MODEL: stringField({
-		json: "openai_embedding_model",
+		path: ["llm", "embedding_model"],
+		apiKey: "openai_embedding_model",
+		default: "text-embedding-3-small",
 		updatable: true,
 		exposed: true,
-	}),
-	OPENAI_EMBEDDING_BASE_URL: stringField({
-		json: "openai_embedding_base_url",
-		updatable: true,
-		exposed: true,
-	}),
-	OPENAI_EMBEDDING_API_KEY: stringField({
-		json: "openai_embedding_api_key",
-		updatable: true,
 	}),
 	OPENAI_TRANSCRIBE_MODEL: stringField({
-		json: "openai_transcribe_model",
-	}),
-	CHAT_HISTORY_LIMIT: numberField({
-		json: "chat_history_limit",
-		min: 1,
-		max: 100,
-		integer: true,
-		updatable: true,
-		exposed: true,
-	}),
-	IMAGE_HISTORY_LIMIT: numberField({
-		json: "image_history_limit",
-		min: 0,
-		integer: true,
-	}),
-	DEFAULT_REPLY_PROBABILITY: numberField({
-		json: "default_reply_probability",
-		min: 0,
-		max: 1,
-		updatable: true,
-		exposed: true,
-	}),
-	ENABLE_SPONTANEOUS_REPLIES: booleanField({
-		json: "enable_spontaneous_replies",
-		updatable: true,
-		exposed: true,
-	}),
-	DB_PATH: stringField({ json: "db_path" }),
-	BOT_OWNER_ID: numberField({
-		json: "bot_owner_id",
-		min: 1,
-		integer: true,
-	}),
-	ALLOWED_CHAT_IDS: stringListField({ json: "allowed_chat_ids" }),
-	ENABLE_CODE_EXECUTION: booleanField({
-		json: "enable_code_execution",
-		updatable: true,
-		exposed: true,
-	}),
-	ENABLE_WEB_SEARCH: booleanField({
-		json: "enable_web_search",
-		default: true,
-		updatable: true,
-		exposed: true,
-	}),
-	SEARXNG_URL: stringField({
-		json: "searxng_url",
-		default: "http://ket-searxng:8080",
-		updatable: true,
-		exposed: true,
-	}),
-	MCP_SERVERS: mcpServerListField({ json: "mcp_servers" }),
-	SANDBOX_URL: stringField({
-		json: "sandbox_url",
-		updatable: true,
-		exposed: true,
-	}),
-	SANDBOX_WORKSPACE_DIR: stringField({
-		json: "sandbox_workspace_dir",
-		default: "/tmp/sandboxes",
-	}),
-	SANDBOX_AUTH_TOKEN: stringField({
-		json: "sandbox_auth_token",
-		default: "",
-	}),
-	SANDBOX_TIMEOUT_MS: numberField({
-		json: "sandbox_timeout_ms",
-		min: 1000,
-		max: 300000,
-		integer: true,
-		updatable: true,
-		exposed: true,
-	}),
-	MAX_AGENT_STEPS: numberField({
-		json: "max_agent_steps",
-		min: 1,
-		max: 100,
-		integer: true,
-		updatable: true,
-		exposed: true,
-	}),
-	MAX_IDENTICAL_TOOL_CALLS: numberField({
-		json: "max_identical_tool_calls",
-		min: 1,
-		integer: true,
-	}),
-	MAX_TOOL_FAILURES_PER_TOOL: numberField({
-		json: "max_tool_failures_per_tool",
-		min: 1,
-		integer: true,
-	}),
-	AGENT_CONTEXT_MAX_CHARS: numberField({
-		json: "agent_context_max_chars",
-		min: 1000,
-		integer: true,
+		path: ["llm", "transcribe_model"],
+		default: "whisper-1",
 	}),
 	MAX_CONTEXT_TOKENS: numberField({
-		json: "max_context_tokens",
+		path: ["llm", "max_context_tokens"],
+		apiKey: "max_context_tokens",
 		default: 32768,
 		min: 2048,
 		max: 2_000_000,
@@ -360,72 +321,210 @@ export const configSchema = {
 		exposed: true,
 	}),
 	ENABLE_PROMPT_CACHE_KEY: booleanField({
-		json: "enable_prompt_cache_key",
+		path: ["llm", "enable_prompt_cache_key"],
+		apiKey: "enable_prompt_cache_key",
 		default: false,
 		updatable: true,
 		exposed: true,
 	}),
 	DAILY_TOKEN_LIMIT_PER_CHAT: numberField({
-		json: "daily_token_limit_per_chat",
+		path: ["llm", "daily_token_limit_per_chat"],
+		apiKey: "daily_token_limit_per_chat",
 		default: 0,
 		min: 0,
 		integer: true,
 		updatable: true,
 		exposed: true,
 	}),
-	ENABLE_FETCH_URL: booleanField({
-		json: "enable_fetch_url",
+
+	// --- chat ---
+	CHAT_HISTORY_LIMIT: numberField({
+		path: ["chat", "history_limit"],
+		apiKey: "chat_history_limit",
+		default: 16,
+		min: 1,
+		max: 100,
+		integer: true,
 		updatable: true,
 		exposed: true,
 	}),
-	AGENT_TIMEOUT_MS: numberField({
-		json: "agent_timeout_ms",
+	IMAGE_HISTORY_LIMIT: numberField({
+		path: ["chat", "image_history_limit"],
+		default: 3,
+		min: 0,
+		integer: true,
+	}),
+	DEFAULT_REPLY_PROBABILITY: numberField({
+		path: ["chat", "default_reply_probability"],
+		apiKey: "default_reply_probability",
+		default: 0.05,
+		min: 0,
+		max: 1,
+		updatable: true,
+		exposed: true,
+	}),
+	ENABLE_SPONTANEOUS_REPLIES: booleanField({
+		path: ["chat", "enable_spontaneous_replies"],
+		apiKey: "enable_spontaneous_replies",
+		default: true,
+		updatable: true,
+		exposed: true,
+	}),
+
+	// --- tools ---
+	ENABLE_CODE_EXECUTION: booleanField({
+		path: ["tools", "enable_code_execution"],
+		apiKey: "enable_code_execution",
+		default: true,
+		updatable: true,
+		exposed: true,
+	}),
+	ENABLE_FETCH_URL: booleanField({
+		path: ["tools", "enable_fetch_url"],
+		apiKey: "enable_fetch_url",
+		default: true,
+		updatable: true,
+		exposed: true,
+	}),
+	ENABLE_WEB_SEARCH: booleanField({
+		path: ["tools", "enable_web_search"],
+		apiKey: "enable_web_search",
+		default: true,
+		updatable: true,
+		exposed: true,
+	}),
+	SEARXNG_URL: stringField({
+		path: ["tools", "searxng_url"],
+		apiKey: "searxng_url",
+		default: "http://ket-searxng:8080",
+		updatable: true,
+		exposed: true,
+	}),
+	SANDBOX_URL: stringField({
+		path: ["tools", "sandbox_url"],
+		apiKey: "sandbox_url",
+		default: "http://ket-sandbox:8080",
+		updatable: true,
+		exposed: true,
+	}),
+	SANDBOX_WORKSPACE_DIR: stringField({
+		path: ["tools", "sandbox_workspace_dir"],
+		default: "/tmp/sandboxes",
+	}),
+	SANDBOX_TIMEOUT_MS: numberField({
+		path: ["tools", "sandbox_timeout_ms"],
+		apiKey: "sandbox_timeout_ms",
+		default: 60_000,
+		min: 1000,
+		max: 300_000,
+		integer: true,
+		updatable: true,
+		exposed: true,
+	}),
+	MAX_AGENT_STEPS: numberField({
+		path: ["tools", "max_agent_steps"],
+		apiKey: "max_agent_steps",
+		default: 15,
+		min: 1,
+		max: 100,
+		integer: true,
+		updatable: true,
+		exposed: true,
+	}),
+	MAX_IDENTICAL_TOOL_CALLS: numberField({
+		path: ["tools", "max_identical_tool_calls"],
+		default: 1,
+		min: 1,
+		integer: true,
+	}),
+	MAX_TOOL_FAILURES_PER_TOOL: numberField({
+		path: ["tools", "max_tool_failures_per_tool"],
+		default: 3,
+		min: 1,
+		integer: true,
+	}),
+	AGENT_CONTEXT_MAX_CHARS: numberField({
+		path: ["tools", "agent_context_max_chars"],
+		default: 80_000,
 		min: 1000,
 		integer: true,
 	}),
-	RATE_LIMIT_MESSAGES_PER_MINUTE: numberField({
-		json: "rate_limit_messages_per_minute",
-		min: 1,
+	AGENT_TIMEOUT_MS: numberField({
+		path: ["tools", "agent_timeout_ms"],
+		default: 300_000,
+		min: 1000,
 		integer: true,
 	}),
-	RATE_LIMIT_GENERATIONS_PER_MINUTE: numberField({
-		json: "rate_limit_generations_per_minute",
-		min: 1,
-		integer: true,
+	MCP_SERVERS: mcpServerListField({
+		path: ["tools", "mcp_servers"],
 	}),
-	RATE_LIMIT_API_PER_MINUTE: numberField({
-		json: "rate_limit_api_per_minute",
-		min: 1,
-		integer: true,
-	}),
-	INIT_DATA_MAX_AGE_SECONDS: numberField({
-		json: "init_data_max_age_seconds",
-		min: 1,
-		integer: true,
-	}),
-	LOG_LEVEL: enumField({
-		json: "log_level",
-		values: ["debug", "info", "warn", "error"] as const,
-		updatable: true,
-		exposed: true,
-	}),
-	LOG_DIR: stringField({ json: "log_dir" }),
-	LOG_MAX_SIZE_MB: numberField({
-		json: "log_max_size_mb",
-		min: 1,
-		integer: true,
-	}),
+
+	// --- server ---
 	WEB_PORT: numberField({
-		json: "web_port",
+		path: ["server", "web_port"],
+		default: 3003,
 		min: 1,
 		max: 65535,
 		integer: true,
 	}),
-	WEB_APP_URL: stringField({ json: "web_app_url" }),
-};
+	WEB_APP_URL: stringField({
+		path: ["server", "web_app_url"],
+		default: "http://localhost:3003",
+	}),
+	DB_PATH: stringField({
+		path: ["server", "db_path"],
+		default: "data/bot.db",
+	}),
+	RATE_LIMIT_MESSAGES_PER_MINUTE: numberField({
+		path: ["server", "rate_limit_messages_per_minute"],
+		default: 20,
+		min: 1,
+		integer: true,
+	}),
+	RATE_LIMIT_GENERATIONS_PER_MINUTE: numberField({
+		path: ["server", "rate_limit_generations_per_minute"],
+		default: 6,
+		min: 1,
+		integer: true,
+	}),
+	RATE_LIMIT_API_PER_MINUTE: numberField({
+		path: ["server", "rate_limit_api_per_minute"],
+		default: 120,
+		min: 1,
+		integer: true,
+	}),
+	INIT_DATA_MAX_AGE_SECONDS: numberField({
+		path: ["server", "init_data_max_age_seconds"],
+		default: 86_400,
+		min: 1,
+		integer: true,
+	}),
 
-type FieldValue<F> = F extends FieldMeta<infer T> ? T : never;
+	// --- logging ---
+	LOG_LEVEL: enumField({
+		path: ["logging", "level"],
+		apiKey: "log_level",
+		values: LOG_LEVELS,
+		default: "info",
+		updatable: true,
+		exposed: true,
+	}),
+	LOG_DIR: stringField({
+		path: ["logging", "dir"],
+		default: "logs",
+	}),
+	LOG_MAX_SIZE_MB: numberField({
+		path: ["logging", "max_size_mb"],
+		default: 50,
+		min: 1,
+		integer: true,
+	}),
+} as const;
 
 export type Config = {
-	[K in keyof typeof configSchema]: FieldValue<(typeof configSchema)[K]>;
+	[K in keyof typeof configSchema]: (typeof configSchema)[K] extends FieldMeta<
+		infer T
+	>
+		? T
+		: never;
 };

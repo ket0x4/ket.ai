@@ -10,6 +10,9 @@ services:
       - "3003:3003"
     environment:
       - TZ=Europe/Istanbul
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_EMBEDDING_API_KEY=${OPENAI_EMBEDDING_API_KEY:-}
       - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-}
     volumes:
       - ./config.json:/app/config.json:rw

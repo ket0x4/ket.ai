@@ -1,44 +1,45 @@
 {
-	"telegram_bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
-	"openai_api_key": "YOUR_OPENAI_API_KEY",
-	"openai_base_url": "http://localhost:8080/v1",
-	"openai_model": "default",
-	"openai_fast_model": "",
-	"openai_vision_model": "",
-	"openai_embedding_model": "text-embedding-3-small",
-	"openai_embedding_base_url": "http://localhost:8080/v1",
-	"openai_embedding_api_key": "YOUR_OPENAI_API_KEY",
-	"openai_transcribe_model": "whisper-1",
-	"chat_history_limit": 8,
-	"image_history_limit": 5,
-	"default_reply_probability": 0.05,
-	"enable_spontaneous_replies": true,
-	"db_path": "bot.db",
-	"bot_owner_id": 123456789,
-	"allowed_chat_ids": [],
-	"enable_code_execution": true,
-	"enable_fetch_url": true,
-	"enable_web_search": true,
-	"searxng_url": "http://ket-searxng:8080",
-	"mcp_servers": [],
-	"sandbox_url": "http://localhost:8080",
-	"sandbox_workspace_dir": "/tmp/sandboxes",
-	"sandbox_timeout_ms": 45000,
-	"max_agent_steps": 6,
-	"max_identical_tool_calls": 1,
-	"max_tool_failures_per_tool": 3,
-	"agent_context_max_chars": 80000,
-	"max_context_tokens": 32768,
-	"enable_prompt_cache_key": false,
-	"daily_token_limit_per_chat": 0,
-	"agent_timeout_ms": 180000,
-	"rate_limit_messages_per_minute": 20,
-	"rate_limit_generations_per_minute": 6,
-	"rate_limit_api_per_minute": 120,
-	"init_data_max_age_seconds": 86400,
-	"log_level": "info",
-	"log_dir": "logs",
-	"log_max_size_mb": 5,
-	"web_port": 3000,
-	"web_app_url": "https://your-mini-app.example"
+	"telegram": {
+		"owner_id": 123456789,
+		"allowed_chat_ids": [123456789]
+	},
+	"llm": {
+		"base_url": "https://api.openai.com/v1",
+		"model": "gpt-4o",
+		"fast_model": "",
+		"vision_model": "",
+		"embedding_base_url": "",
+		"embedding_model": "text-embedding-3-small",
+		"transcribe_model": "whisper-1",
+		"max_context_tokens": 65536,
+		"enable_prompt_cache_key": false,
+		"daily_token_limit_per_chat": 0
+	},
+	"chat": {
+		"history_limit": 16,
+		"image_history_limit": 3,
+		"default_reply_probability": 0.05,
+		"enable_spontaneous_replies": true
+	},
+	"tools": {
+		"enable_code_execution": true,
+		"enable_fetch_url": true,
+		"enable_web_search": true,
+		"sandbox_url": "http://ket-sandbox:8080",
+		"sandbox_timeout_ms": 60000,
+		"searxng_url": "http://ket-searxng:8080",
+		"max_agent_steps": 15,
+		"agent_timeout_ms": 300000,
+		"mcp_servers": []
+	},
+	"server": {
+		"web_port": 3003,
+		"web_app_url": "https://your-mini-app.example",
+		"db_path": "data/bot.db"
+	},
+	"logging": {
+		"level": "info",
+		"dir": "logs",
+		"max_size_mb": 50
+	}
 }
