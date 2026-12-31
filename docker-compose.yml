@@ -85,8 +85,8 @@ services:
     stop_grace_period: 10s
     environment:
       - TZ=Europe/Istanbul
-      - RERANKER_REPO=${RERANKER_REPO:-gpahal/bge-reranker-v2-m3-onnx-int8}
-      - RERANKER_ONNX_FILE=${RERANKER_ONNX_FILE:-model_quantized.onnx}
+      - RERANKER_REPO=${RERANKER_REPO:-onnx-community/bge-reranker-v2-m3-ONNX}
+      - RERANKER_ONNX_FILE=${RERANKER_ONNX_FILE:-onnx/model_int8.onnx}
       - RERANKER_AUTH_TOKEN=${RERANKER_AUTH_TOKEN:-}
       - ENABLE_EMBEDDINGS=${RERANKER_ENABLE_EMBEDDINGS:-false}
       - ORT_THREADS=${RERANKER_ORT_THREADS:-2}
