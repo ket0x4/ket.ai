@@ -20,15 +20,15 @@ from huggingface_hub import hf_hub_download
 from pydantic import BaseModel, Field
 from tokenizers import Tokenizer
 
-RERANKER_REPO = os.getenv("RERANKER_REPO", "gpahal/bge-reranker-v2-m3-onnx-int8")
-RERANKER_ONNX_FILE = os.getenv("RERANKER_ONNX_FILE", "model_quantized.onnx")
+RERANKER_REPO = os.getenv("RERANKER_REPO", "onnx-community/bge-reranker-v2-m3-ONNX")
+RERANKER_ONNX_FILE = os.getenv("RERANKER_ONNX_FILE", "onnx/model_int8.onnx")
 RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "512"))
 RERANKER_AUTH_TOKEN = os.getenv("RERANKER_AUTH_TOKEN", "").strip()
 ORT_THREADS = int(os.getenv("ORT_THREADS", "2"))
 
 ENABLE_EMBEDDINGS = os.getenv("ENABLE_EMBEDDINGS", "false").lower() in ("1", "true", "yes")
-EMBEDDING_REPO = os.getenv("EMBEDDING_REPO", "Xenova/bge-m3")
-EMBEDDING_ONNX_FILE = os.getenv("EMBEDDING_ONNX_FILE", "onnx/model_quantized.onnx")
+EMBEDDING_REPO = os.getenv("EMBEDDING_REPO", "onnx-community/bge-m3-ONNX")
+EMBEDDING_ONNX_FILE = os.getenv("EMBEDDING_ONNX_FILE", "onnx/model_int8.onnx")
 EMBEDDING_MAX_LENGTH = int(os.getenv("EMBEDDING_MAX_LENGTH", "512"))
 MAX_EMBEDDING_BATCH = 64
 
