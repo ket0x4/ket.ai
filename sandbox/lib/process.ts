@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
-import { MAX_OUTPUT_BYTES } from "./config";
+import { MAX_OUTPUT_BYTES, TRUNCATED_SUFFIX } from "./config";
 import { getSafeEnv } from "./workspace";
-
-const TRUNCATED_SUFFIX = "\n\n[... output truncated due to 256KB limit ...]";
 
 interface CappedStreamBuffer {
 	text: string;

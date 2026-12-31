@@ -338,4 +338,33 @@ export function createSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_token_usage_chat_created
     ON token_usage(chat_id, created_at DESC);
   `);
+
+	db.run(`
+    CREATE TABLE IF NOT EXISTS memory_retrieval_traces (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      raw_query TEXT NOT NULL,
+      semantic_query TEXT NOT NULL,
+      fts_query TEXT NOT NULL,
+      used_llm_rewrite INTEGER NOT NULL DEFAULT 0,
+      used_reranker INTEGER NOT NULL DEFAULT 0,
+      reranker_model TEXT,
+      dense_count INTEGER NOT NULL DEFAULT 0,
+      fts_count INTEGER NOT NULL DEFAULT 0,
+      selected_count INTEGER NOT NULL DEFAULT 0,
+      latency_json TEXT NOT NULL,
+      candidates_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+  `);
+
+	db.run(`
+    CREATE INDEX IF NOT EXISTS idx_memory_retrieval_traces_created
+    ON memory_retrieval_traces(created_at DESC);
+  `);
+	db.run(`
+    CREATE INDEX IF NOT EXISTS idx_memory_retrieval_traces_chat_created
+    ON memory_retrieval_traces(chat_id, created_at DESC);
+  `);
 }

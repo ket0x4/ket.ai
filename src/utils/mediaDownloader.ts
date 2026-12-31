@@ -82,24 +82,22 @@ async function fetchAndProcessTelegramFile(
 	};
 }
 
-/**
- * Downloads a Telegram file by its file_id string.
- */
-export async function downloadTelegramFileById(
-	ctx: Context,
-	fileId: string,
-	mediaType: string = "file",
+async function runTelegramDownload(
+	getFile: () => Promise<{ file_path?: string; file_size?: number }>,
+	mediaType: string,
+	errorContext: string,
+	identifier?: string,
 ): Promise<DownloadResult> {
 	try {
-		const fileDetails = await ctx.api.getFile(fileId);
+		const fileDetails = await getFile();
 		return await fetchAndProcessTelegramFile(
 			fileDetails,
 			mediaType,
-			`file_id ${fileId}`,
+			identifier,
 		);
 	} catch (err) {
 		logger.error(
-			`[MediaDownloader] Error downloading ${mediaType} with file_id ${fileId}:`,
+			`[MediaDownloader] Error downloading ${mediaType} ${errorContext}:`,
 			err,
 		);
 		return {
@@ -109,25 +107,30 @@ export async function downloadTelegramFileById(
 }
 
 /**
+ * Downloads a Telegram file by its file_id string.
+ */
+export function downloadTelegramFileById(
+	ctx: Context,
+	fileId: string,
+	mediaType: string = "file",
+): Promise<DownloadResult> {
+	return runTelegramDownload(
+		() => ctx.api.getFile(fileId),
+		mediaType,
+		`with file_id ${fileId}`,
+		`file_id ${fileId}`,
+	);
+}
+
+/**
  * Downloads a media file (photo, voice, etc.) from Telegram servers using ctx.getFile().
  * Returns the file buffer and metadata, or an error object.
  */
-export async function downloadTelegramFile(
+export function downloadTelegramFile(
 	ctx: Context,
 	mediaType: string = "file",
 ): Promise<DownloadResult> {
-	try {
-		const fileDetails = await ctx.getFile();
-		return await fetchAndProcessTelegramFile(fileDetails, mediaType);
-	} catch (err) {
-		logger.error(
-			`[MediaDownloader] Error downloading ${mediaType} from message:`,
-			err,
-		);
-		return {
-			error: `Failed to download ${mediaType} from Telegram.`,
-		};
-	}
+	return runTelegramDownload(() => ctx.getFile(), mediaType, "from message");
 }
 
 /**

@@ -6,20 +6,13 @@ import logger from "../../utils/logger";
  * trailing-comma repair.
  */
 
-function tryExtractArraySlice(cleaned: string): unknown | null {
-	const first = cleaned.indexOf("[");
-	const last = cleaned.lastIndexOf("]");
-	if (first !== -1 && last > first) {
-		try {
-			return JSON.parse(cleaned.slice(first, last + 1));
-		} catch {}
-	}
-	return null;
-}
-
-function tryExtractObjectSlice(cleaned: string): unknown | null {
-	const first = cleaned.indexOf("{");
-	const last = cleaned.lastIndexOf("}");
+function tryExtractDelimitedSlice(
+	cleaned: string,
+	open: "[" | "{",
+	close: "]" | "}",
+): unknown | null {
+	const first = cleaned.indexOf(open);
+	const last = cleaned.lastIndexOf(close);
 	if (first !== -1 && last > first) {
 		try {
 			return JSON.parse(cleaned.slice(first, last + 1));
@@ -73,10 +66,10 @@ function tryExtractObjectOrArraySlice(
 	isArrayExpected: boolean,
 ): unknown | null {
 	if (isArrayExpected) {
-		const arrSlice = tryExtractArraySlice(cleaned);
+		const arrSlice = tryExtractDelimitedSlice(cleaned, "[", "]");
 		if (arrSlice) return arrSlice;
 	}
-	const objSlice = tryExtractObjectSlice(cleaned);
+	const objSlice = tryExtractDelimitedSlice(cleaned, "{", "}");
 	if (objSlice) {
 		return coerceParsedShape(objSlice, isArrayExpected);
 	}

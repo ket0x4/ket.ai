@@ -1,6 +1,6 @@
 import { CONFIG } from "../../config";
 import logger from "../../utils/logger";
-import { foldTurkishText } from "../../utils/text";
+import { foldTurkishText, stripTurkishSuffix } from "../../utils/text";
 import { db } from "../index";
 import {
 	deleteVecRows,
@@ -330,7 +330,8 @@ export const memoryMethods = {
 
 	/**
 	 * Sanitizes a search query into Turkish-folded FTS5 MATCH format, filtering
-	 * stopwords and 1-char noise tokens.
+	 * stopwords and 1-char noise tokens, and adding Turkish agglutinative stem
+	 * prefixes (e.g. "projesinde" -> "proje*") so inflected forms still recall.
 	 */
 	sanitizeFtsQuery(query: string): string {
 		if (!query) return "";
@@ -341,9 +342,29 @@ export const memoryMethods = {
 			.split(/\s+/)
 			.filter((token) => token.length >= 2 && !FTS_STOPWORDS.has(token));
 
-		const unique = [...new Set(rawTokens)].slice(0, 12);
-		if (unique.length === 0) return "";
-		return unique.map((token) => `"${token}"*`).join(" OR ");
+		const expanded: string[] = [];
+		const seen = new Set<string>();
+		for (const token of rawTokens) {
+			if (!seen.has(token)) {
+				seen.add(token);
+				expanded.push(token);
+			}
+			const stem = stripTurkishSuffix(token);
+			if (
+				stem &&
+				stem !== token &&
+				stem.length >= 4 &&
+				!FTS_STOPWORDS.has(stem) &&
+				!seen.has(stem)
+			) {
+				seen.add(stem);
+				expanded.push(stem);
+			}
+			if (expanded.length >= 16) break;
+		}
+
+		if (expanded.length === 0) return "";
+		return expanded.map((token) => `"${token}"*`).join(" OR ");
 	},
 
 	/**
@@ -564,12 +585,6 @@ export const memoryMethods = {
 
 	getMemoryById(id: number): MemoryRow | null {
 		return (stmts.getMemoryById.get(id) as MemoryRow | null) || null;
-	},
-
-	getUserAllMemories(this: RepositorySelf, userId: number): MemoryItem[] {
-		if (this.isUserOptedOut(userId)) return [];
-		const rows = stmts.getUserMemories.all(userId) as MemoryRow[];
-		return rows.map(rowToMemoryItem);
 	},
 
 	/**

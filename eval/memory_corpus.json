@@ -1,0 +1,22 @@
+[
+	{ "key": "ahmet_coffee", "chatId": "group_1", "userId": 101, "category": "PROFILE", "text": "Ahmet: Sabahlari sekersiz filtre kahve icmeyi sever, sutlu kahve icmez.", "daysAgo": 20, "accessCount": 6 },
+	{ "key": "ahmet_job", "chatId": "group_1", "userId": 101, "category": "PROFILE", "text": "Ahmet: Istanbul Kadikoy'de bir fintech sirketinde backend gelistirici olarak calisiyor.", "daysAgo": 35, "accessCount": 8 },
+	{ "key": "ahmet_project", "chatId": "group_1", "userId": 101, "category": "DYNAMIC", "text": "Ahmet: Su anda Rust ile yuksek performansli bir odeme projesi uzerinde calisiyor.", "daysAgo": 4, "accessCount": 3 },
+	{ "key": "ahmet_cat", "chatId": "group_1", "userId": 101, "category": "PROFILE", "text": "Ahmet: Mirmir adinda tekir bir kedisi var.", "daysAgo": 40, "accessCount": 2 },
+	{ "key": "zeynep_city", "chatId": "group_1", "userId": 102, "category": "PROFILE", "text": "Zeynep: Berlin'de yasiyor ve grafik tasarimci olarak calisiyor.", "daysAgo": 50, "accessCount": 7 },
+	{ "key": "zeynep_trip", "chatId": "group_1", "userId": 102, "category": "TEMPORARY", "text": "Zeynep: Bu hafta sonu Kapadokya tatiline gidiyor, balon turu ayirtti.", "daysAgo": 1, "accessCount": 1 },
+	{ "key": "zeynep_allergy", "chatId": "dm_102", "userId": 102, "category": "PROFILE", "text": "Zeynep: Yer fistigina karsi ciddi alerjisi var.", "daysAgo": 60, "accessCount": 4 },
+	{ "key": "zeynep_laptop", "chatId": "group_1", "userId": 102, "category": "PROFILE", "text": "Zeynep: M3 Max MacBook Pro bilgisayar kullaniyor.", "daysAgo": 15, "accessCount": 2 },
+	{ "key": "mert_car", "chatId": "group_1", "userId": 103, "category": "PROFILE", "text": "Mert: Kirmizi renkli bir Mazda MX-5 arabasi var.", "daysAgo": 25, "accessCount": 3 },
+	{ "key": "mert_game", "chatId": "group_1", "userId": 103, "category": "DYNAMIC", "text": "Mert: Aksamlari Elden Ring DLC bitirmeye calisiyor, Messmer bossunda takildi.", "daysAgo": 3, "accessCount": 4 },
+	{ "key": "mert_school", "chatId": "group_1", "userId": 103, "category": "PROFILE", "text": "Mert: ODTU bilgisayar muhendisligi mezunu.", "daysAgo": 90, "accessCount": 5 },
+	{ "key": "mert_gym", "chatId": "group_1", "userId": 103, "category": "DYNAMIC", "text": "Mert: Haftada dort gun agirlik antrenmani yapiyor, hedefi 120kg bench press.", "daysAgo": 7, "accessCount": 2 },
+	{ "key": "elif_music", "chatId": "group_1", "userId": 104, "category": "PROFILE", "text": "Elif: Radiohead ve Duman dinlemeyi cok seviyor, elektro gitar caliyor.", "daysAgo": 30, "accessCount": 3 },
+	{ "key": "elif_docker", "chatId": "group_1", "userId": 104, "category": "DYNAMIC", "text": "Elif: Evdeki Raspberry Pi sunucusunu Docker Compose ve Tailscale ile yonetiyor.", "daysAgo": 5, "accessCount": 5 },
+	{ "key": "elif_timezone", "chatId": "dm_104", "userId": 104, "category": "PROFILE", "text": "Elif: Works remotely from London (GMT/BST timezone) as a data engineer.", "daysAgo": 45, "accessCount": 4 },
+	{ "key": "group_restaurant", "chatId": "group_1", "userId": null, "category": "PROFILE", "text": "Grup: Moda'daki Ciyaf Burger grubun favori bulusma mekani.", "daysAgo": 18, "accessCount": 6 },
+	{ "key": "group_server", "chatId": "group_1", "userId": null, "category": "DYNAMIC", "text": "Grup: Ortak Minecraft sunucusu Hetzner Frankfurt makinesinde 25565 portunda acik.", "daysAgo": 6, "accessCount": 5 },
+	{ "key": "group_deploy", "chatId": "group_1", "userId": null, "category": "PROFILE", "text": "Grup: Production deployments always happen on Tuesdays after automated knip and biome checks.", "daysAgo": 12, "accessCount": 3 },
+	{ "key": "en_python_stack", "chatId": "group_1", "userId": 101, "category": "PROFILE", "text": "Ahmet: Prefers Bun and TypeScript for bots, and FastAPI with ONNX Runtime for ML sidecars.", "daysAgo": 10, "accessCount": 4 },
+	{ "key": "en_database_choice", "chatId": "group_1", "userId": 104, "category": "PROFILE", "text": "Elif: Strongly prefers SQLite with WAL mode and sqlite-vec over heavy external databases for single-node apps.", "daysAgo": 14, "accessCount": 5 }
+]

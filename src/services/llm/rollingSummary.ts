@@ -5,6 +5,7 @@ import {
 	CONVERSATION_SUMMARY_OPEN_TAG,
 	type ContextBudgetOptions,
 	type ContextBudgetResult,
+	DEFAULT_CHARS_PER_TOKEN,
 	fitMessagesToContextWindow,
 } from "./tokenBudget";
 import type { ChatMessage } from "./types";
@@ -13,7 +14,6 @@ const MAX_LINE_CHARS = 400;
 const MAX_INPUT_CHARS = 8_000;
 const MAX_SUMMARY_CHARS = 1_200;
 const SUMMARY_FRAMING_CHARS = 16;
-const DEFAULT_CHARS_PER_TOKEN = 3.6;
 
 const log = logger.child("RollingSummary");
 

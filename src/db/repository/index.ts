@@ -3,10 +3,16 @@ import { jobStateMethods } from "./jobState";
 import { memoryMethods } from "./memories";
 import { messageMethods } from "./messages";
 import { personaMethods } from "./personas";
+import { retrievalTraceMethods } from "./retrievalTraces";
 import { tokenUsageMethods } from "./tokenUsage";
 import type { RepositorySelf } from "./types";
 import { userMethods } from "./users";
 
+export type {
+	NewRetrievalTrace,
+	RetrievalTraceCandidate,
+	RetrievalTraceSource,
+} from "./retrievalTraces";
 export type { TokenCallType } from "./tokenUsage";
 export type { MemoryCategory, MemoryItem, MessageRow } from "./types";
 
@@ -16,7 +22,8 @@ export const Repository: typeof userMethods &
 	typeof memoryMethods &
 	typeof personaMethods &
 	typeof tokenUsageMethods &
-	typeof jobStateMethods = {
+	typeof jobStateMethods &
+	typeof retrievalTraceMethods = {
 	...userMethods,
 	...chatMethods,
 	...messageMethods,
@@ -24,6 +31,7 @@ export const Repository: typeof userMethods &
 	...personaMethods,
 	...tokenUsageMethods,
 	...jobStateMethods,
+	...retrievalTraceMethods,
 };
 
 // Compile-time guard: the assembled object must expose every method that domain

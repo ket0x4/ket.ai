@@ -9,7 +9,11 @@ import type {
 	SandboxExecuteResponse,
 } from "../../sandbox/contracts";
 import logger from "../../utils/logger";
-import type { AgentTool, ToolExecutionContext } from "../types";
+import type {
+	AgentTool,
+	ArtifactMediaType,
+	ToolExecutionContext,
+} from "../types";
 
 interface CodeExecutionProgressEvent {
 	type: "status" | "stdout" | "stderr";
@@ -29,8 +33,6 @@ interface CodeExecutionArgs {
 	onProgress?: (event: CodeExecutionProgressEvent) => void;
 }
 
-type ArtifactType = "image" | "document" | "video" | "audio";
-
 // Mirrors the sandbox server's MAX_TIMEOUT_MS so the model cannot request more
 // than the container will allow.
 const MAX_EXECUTION_TIMEOUT_MS = 300_000;
@@ -39,7 +41,7 @@ interface CodeExecutionArtifact {
 	filename: string;
 	mimeType: string;
 	sizeBytes: number;
-	type: ArtifactType;
+	type: ArtifactMediaType;
 }
 
 interface CodeExecutionResult {

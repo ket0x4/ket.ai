@@ -66,3 +66,83 @@ export function foldTurkishText(text: string): string {
 		.normalize("NFD")
 		.replace(/[\u0300-\u036f]/g, "");
 }
+
+// Ordered longest-first so compound Turkish inflectional suffixes (e.g.
+// "-sindan", "-lerden", "-larim") strip cleanly before shorter endings.
+const TURKISH_SUFFIXES = [
+	"sindan",
+	"sinden",
+	"larindan",
+	"lerinden",
+	"larimiz",
+	"lerimiz",
+	"lardan",
+	"lerden",
+	"sinda",
+	"sinde",
+	"larim",
+	"lerim",
+	"larin",
+	"lerin",
+	"ndan",
+	"nden",
+	"inda",
+	"inde",
+	"unda",
+	"unde",
+	"sini",
+	"sinu",
+	"lari",
+	"leri",
+	"dan",
+	"den",
+	"tan",
+	"ten",
+	"lar",
+	"ler",
+	"nda",
+	"nde",
+	"nin",
+	"nun",
+	"yla",
+	"yle",
+	"dir",
+	"tir",
+	"lik",
+	"luk",
+	"da",
+	"de",
+	"ta",
+	"te",
+	"ya",
+	"ye",
+	"in",
+	"un",
+	"im",
+	"um",
+	"si",
+	"su",
+	"ni",
+	"nu",
+	"la",
+	"le",
+	"di",
+	"ti",
+];
+
+/**
+ * Best-effort lightweight stemmer for Turkish-folded ASCII tokens, used as an
+ * additive FTS5 prefix fallback (never replaces the original token).
+ */
+export function stripTurkishSuffix(foldedToken: string): string | null {
+	if (foldedToken.length < 6) return null;
+	for (const suffix of TURKISH_SUFFIXES) {
+		if (
+			foldedToken.endsWith(suffix) &&
+			foldedToken.length - suffix.length >= 4
+		) {
+			return foldedToken.slice(0, foldedToken.length - suffix.length);
+		}
+	}
+	return null;
+}

@@ -1,0 +1,34 @@
+{"id":"tr_morph_01","tag":"turkish_morphology","chatId":"group_1","senderUserId":102,"query":"Ahmet kahvesini nasil iciyordu?","expectedMemoryKeys":["ahmet_coffee"]}
+{"id":"tr_morph_02","tag":"turkish_morphology","chatId":"group_1","senderUserId":102,"query":"Ahmet'in odeme projesinde hangi dili kullaniyordu?","expectedMemoryKeys":["ahmet_project"]}
+{"id":"tr_morph_03","tag":"turkish_morphology","chatId":"group_1","senderUserId":103,"query":"Zeynep bilgisayarindan memnun mu, hangi modeli kullaniyordu?","expectedMemoryKeys":["zeynep_laptop"]}
+{"id":"tr_morph_04","tag":"turkish_morphology","chatId":"group_1","senderUserId":101,"query":"Mert'in arabasinin rengi ve markasi neydi?","expectedMemoryKeys":["mert_car"]}
+{"id":"tr_morph_05","tag":"turkish_morphology","chatId":"group_1","senderUserId":104,"query":"Ahmet'in kedisinin adi neydi?","expectedMemoryKeys":["ahmet_cat"]}
+{"id":"tr_morph_06","tag":"turkish_morphology","chatId":"group_1","senderUserId":101,"query":"Zeynep tatilinden bahsediyordu, nereye gidiyor?","expectedMemoryKeys":["zeynep_trip"]}
+{"id":"tr_morph_07","tag":"turkish_morphology","chatId":"group_1","senderUserId":102,"query":"Mert okulundan hangi bolumden mezun oldu?","expectedMemoryKeys":["mert_school"]}
+{"id":"tr_morph_08","tag":"turkish_morphology","chatId":"group_1","senderUserId":101,"query":"Elif evdeki sunucusunu nasil yonetiyordu?","expectedMemoryKeys":["elif_docker"]}
+{"id":"multi_speaker_01","tag":"multi_speaker","chatId":"group_1","senderUserId":101,"mentionedUserIds":[102],"query":"Zeynep icin yemek siparis edecegiz, nelere alerjisi vardi?","expectedMemoryKeys":["zeynep_allergy"]}
+{"id":"multi_speaker_02","tag":"multi_speaker","chatId":"group_1","senderUserId":103,"mentionedUserIds":[104],"query":"Elif hangi saat diliminde ve nerede yasiyor?","expectedMemoryKeys":["elif_timezone"]}
+{"id":"multi_speaker_03","tag":"multi_speaker","chatId":"group_1","senderUserId":101,"mentionedUserIds":[103],"query":"Mert Elden Ring oyununda hangi bossta takilmisti?","expectedMemoryKeys":["mert_game"]}
+{"id":"multi_speaker_04","tag":"multi_speaker","chatId":"group_1","senderUserId":102,"mentionedUserIds":[104],"query":"Elif hangi muzikleri dinliyor ve hangi enstrumani caliyor?","expectedMemoryKeys":["elif_music"]}
+{"id":"multi_speaker_05","tag":"multi_speaker","chatId":"group_1","senderUserId":104,"mentionedUserIds":[101],"query":"Ahmet nerede calisiyor?","expectedMemoryKeys":["ahmet_job"]}
+{"id":"multi_speaker_06","tag":"multi_speaker","chatId":"group_1","senderUserId":101,"mentionedUserIds":[102],"query":"Zeynep hangi sehirde yasiyor ve ne is yapiyor?","expectedMemoryKeys":["zeynep_city"]}
+{"id":"anaphora_01","tag":"anaphora","chatId":"group_1","senderUserId":102,"replyToText":"Ortak Minecraft sunucusuna girelim mi aksam?","query":"Orasi hangi makinede ve portta acikti?","expectedMemoryKeys":["group_server"]}
+{"id":"anaphora_02","tag":"anaphora","chatId":"group_1","senderUserId":103,"replyToText":"Moda'da bulusalim bu aksam.","query":"Bizim favori mekan neresiydi?","expectedMemoryKeys":["group_restaurant"]}
+{"id":"anaphora_03","tag":"anaphora","chatId":"group_1","senderUserId":101,"replyToText":"Mert yine spora basladi.","query":"Hedefi kac kiloydu onun?","expectedMemoryKeys":["mert_gym"]}
+{"id":"anaphora_04","tag":"anaphora","chatId":"group_1","senderUserId":102,"replyToText":"We should ship the release soon.","query":"When do we normally do production deployments?","expectedMemoryKeys":["group_deploy"]}
+{"id":"en_01","tag":"english","chatId":"group_1","senderUserId":103,"query":"What stack does Ahmet prefer for bots and ML sidecars?","expectedMemoryKeys":["en_python_stack"]}
+{"id":"en_02","tag":"english","chatId":"group_1","senderUserId":101,"query":"Which database setup does Elif prefer for single-node apps?","expectedMemoryKeys":["en_database_choice"]}
+{"id":"en_03","tag":"english","chatId":"group_1","senderUserId":102,"query":"Where is our shared Minecraft server hosted and what port?","expectedMemoryKeys":["group_server"]}
+{"id":"en_04","tag":"english","chatId":"group_1","senderUserId":104,"query":"What checks run before Tuesday production deployments?","expectedMemoryKeys":["group_deploy"]}
+{"id":"en_05","tag":"english","chatId":"group_1","senderUserId":103,"mentionedUserIds":[104],"query":"Where does Elif work remotely from?","expectedMemoryKeys":["elif_timezone"]}
+{"id":"en_06","tag":"english","chatId":"group_1","senderUserId":101,"query":"What Raspberry Pi tooling is Elif using at home?","expectedMemoryKeys":["elif_docker"]}
+{"id":"neg_01","tag":"negative","chatId":"group_1","senderUserId":101,"query":"tamam","expectedMemoryKeys":[]}
+{"id":"neg_02","tag":"negative","chatId":"group_1","senderUserId":102,"query":"haha cok iyi","expectedMemoryKeys":[]}
+{"id":"neg_03","tag":"negative","chatId":"group_1","senderUserId":103,"query":"selam millet","expectedMemoryKeys":[]}
+{"id":"neg_04","tag":"negative","chatId":"group_1","senderUserId":104,"query":"eyw sagol","expectedMemoryKeys":[]}
+{"id":"neg_05","tag":"negative","chatId":"group_1","senderUserId":101,"query":"How do you center a div in CSS grid?","expectedMemoryKeys":[]}
+{"id":"neg_06","tag":"negative","chatId":"group_1","senderUserId":102,"query":"What is the capital of Australia?","expectedMemoryKeys":[]}
+{"id":"neg_07","tag":"negative","chatId":"group_1","senderUserId":103,"query":"Kuantum dolaniklik kisaca nedir?","expectedMemoryKeys":[]}
+{"id":"neg_08","tag":"negative","chatId":"group_1","senderUserId":104,"query":"Python'da list comprehension nasil yazilir?","expectedMemoryKeys":[]}
+{"id":"neg_09","tag":"negative","chatId":"group_1","senderUserId":101,"query":"ok","expectedMemoryKeys":[]}
+{"id":"neg_10","tag":"negative","chatId":"group_1","senderUserId":102,"query":"thanks!","expectedMemoryKeys":[]}

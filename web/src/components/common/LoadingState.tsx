@@ -1,7 +1,7 @@
 import type { FC } from "react";
 import { cn } from "@/lib/utils";
 
-export interface LoadingStateProps {
+interface LoadingStateProps {
 	text?: string;
 	className?: string;
 }

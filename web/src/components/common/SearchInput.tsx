@@ -3,7 +3,7 @@ import type { FC } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-export interface SearchInputProps {
+interface SearchInputProps {
 	value: string;
 	onChange: (value: string) => void;
 	placeholder?: string;

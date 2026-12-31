@@ -3,7 +3,7 @@ import type { FC } from "react";
 import { Button } from "@/components/ui/button";
 import { useClipboard } from "@/hooks/useClipboard";
 
-export interface CopyButtonProps {
+interface CopyButtonProps {
 	text: string;
 	successMessage?: string;
 }

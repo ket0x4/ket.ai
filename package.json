@@ -16,7 +16,9 @@
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
 		"format": "biome format --write .",
-		"knip": "knip"
+		"knip": "knip",
+		"eval:memory": "bun run eval/run_memory_eval.ts",
+		"eval:seed": "bun run eval/seed_from_db.ts"
 	},
 	"dependencies": {
 		"@grammyjs/runner": "^2.0.3",

@@ -9,7 +9,7 @@ import {
 import { cn, getChatDisplayName } from "@/lib/utils";
 import type { Chat, TelegramUser } from "@/types";
 
-export interface ChatSelectProps {
+interface ChatSelectProps {
 	id?: string;
 	value: string;
 	onValueChange: (value: string) => void;

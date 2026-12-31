@@ -82,6 +82,7 @@ async function loadContextMemories(
 	return await getRelevantMemories(chatIdStr, queryForMemory, {
 		activeTopic: topicSummary || undefined,
 		history,
+		replyToText: options.targetMessage?.replyTo?.text,
 		senderUserId: targetUserId,
 		mentionedUserIds,
 	});

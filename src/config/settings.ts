@@ -14,6 +14,8 @@ export interface BotSettingsUpdate {
 	openai_base_url?: string;
 	openai_embedding_model?: string;
 	openai_embedding_base_url?: string;
+	reranker_url?: string;
+	enable_query_rewrite?: boolean;
 	default_reply_probability?: number;
 	enable_spontaneous_replies?: boolean;
 	chat_history_limit?: number;
@@ -37,6 +39,8 @@ export interface BotSettingsSnapshot {
 	openai_base_url: string;
 	openai_embedding_model: string;
 	openai_embedding_base_url: string;
+	reranker_url: string;
+	enable_query_rewrite: boolean;
 	default_reply_probability: number;
 	enable_spontaneous_replies: boolean;
 	chat_history_limit: number;

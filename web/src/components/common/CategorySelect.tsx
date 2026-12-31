@@ -9,7 +9,7 @@ import {
 import { MEMORY_CATEGORY_LIST } from "@/lib/constants";
 import type { MemoryCategory } from "@/types";
 
-export interface CategorySelectProps {
+interface CategorySelectProps {
 	id?: string;
 	value: string;
 	onValueChange: (value: string) => void;
