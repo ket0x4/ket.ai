@@ -14,6 +14,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_EMBEDDING_API_KEY=${OPENAI_EMBEDDING_API_KEY:-}
       - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-}
+      - RERANKER_AUTH_TOKEN=${RERANKER_AUTH_TOKEN:-}
     volumes:
       - ./config.json:/app/config.json:rw
       - ./system.txt:/app/system.txt:ro
@@ -26,6 +27,7 @@ services:
     depends_on:
       - ket-sandbox
       - ket-searxng
+      - ket-reranker
 
   ket-searxng:
     image: docker.io/searxng/searxng:latest
@@ -74,11 +76,37 @@ services:
           memory: 2048M
           pids: 256
 
+  ket-reranker:
+    build:
+      context: ./reranker
+      dockerfile: Dockerfile
+    container_name: ket-reranker
+    restart: unless-stopped
+    stop_grace_period: 10s
+    environment:
+      - TZ=Europe/Istanbul
+      - RERANKER_REPO=${RERANKER_REPO:-gpahal/bge-reranker-v2-m3-onnx-int8}
+      - RERANKER_ONNX_FILE=${RERANKER_ONNX_FILE:-model_quantized.onnx}
+      - RERANKER_AUTH_TOKEN=${RERANKER_AUTH_TOKEN:-}
+      - ENABLE_EMBEDDINGS=${RERANKER_ENABLE_EMBEDDINGS:-false}
+      - ORT_THREADS=${RERANKER_ORT_THREADS:-2}
+    volumes:
+      - reranker-hf-cache:/home/reranker/.cache/huggingface:rw
+    networks:
+      - sandbox-net
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536M
+          pids: 128
+
 volumes:
   sandbox-pip-cache:
   sandbox-bun-cache:
   sandbox-workspaces:
   searxng-cache:
+  reranker-hf-cache:
 
 networks:
   default:

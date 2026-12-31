@@ -277,14 +277,12 @@ export interface VecKnnHit {
 	distance: number;
 }
 
-/**
- * Runs a partitioned KNN search for a single chat in `memories_vec`.
- */
-export function knnSearchChat(
+function runKnnSearch(
 	db: Database,
-	chatId: string,
 	query: Float32Array,
 	k: number,
+	extraWhere: string,
+	extraParam: string | number,
 ): VecKnnHit[] {
 	const dim = getActiveVecDim(db);
 	if (!dim || dim !== query.length || k <= 0) return [];
@@ -299,13 +297,25 @@ export function knnSearchChat(
 			 FROM memories_vec
 			 WHERE embedding MATCH ?
 			   AND k = ?
-			   AND chat_id = ?`,
+			   AND ${extraWhere}`,
 		)
-		.all(queryBytes, k, chatId) as Array<{
+		.all(queryBytes, k, extraParam) as Array<{
 		memory_id: number;
 		distance: number;
 	}>;
 	return rows.map((r) => ({ memoryId: r.memory_id, distance: r.distance }));
+}
+
+/**
+ * Runs a partitioned KNN search for a single chat in `memories_vec`.
+ */
+export function knnSearchChat(
+	db: Database,
+	chatId: string,
+	query: Float32Array,
+	k: number,
+): VecKnnHit[] {
+	return runKnnSearch(db, query, k, "chat_id = ?", chatId);
 }
 
 /**
@@ -318,25 +328,12 @@ export function knnSearchUserProfiles(
 	query: Float32Array,
 	k: number,
 ): VecKnnHit[] {
-	const dim = getActiveVecDim(db);
-	if (!dim || dim !== query.length || k <= 0 || userId <= 0) return [];
-	const queryBytes = Buffer.from(
-		query.buffer,
-		query.byteOffset,
-		query.byteLength,
+	if (userId <= 0) return [];
+	return runKnnSearch(
+		db,
+		query,
+		k,
+		"user_id = CAST(? AS INTEGER) AND category = 'PROFILE'",
+		userId,
 	);
-	const rows = db
-		.prepare(
-			`SELECT memory_id, distance
-			 FROM memories_vec
-			 WHERE embedding MATCH ?
-			   AND k = ?
-			   AND user_id = CAST(? AS INTEGER)
-			   AND category = 'PROFILE'`,
-		)
-		.all(queryBytes, k, userId) as Array<{
-		memory_id: number;
-		distance: number;
-	}>;
-	return rows.map((r) => ({ memoryId: r.memory_id, distance: r.distance }));
 }

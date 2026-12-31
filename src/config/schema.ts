@@ -1,4 +1,6 @@
-export type LogLevel = "debug" | "info" | "warn" | "error";
+import type { LogLevel } from "../utils/log/types";
+
+export type { LogLevel };
 
 export interface McpServerConfig {
 	name: string;
@@ -250,6 +252,11 @@ export const configSchema = {
 		default: "",
 		allowEmpty: true,
 	}),
+	RERANKER_AUTH_TOKEN: stringField({
+		env: "RERANKER_AUTH_TOKEN",
+		default: "",
+		allowEmpty: true,
+	}),
 
 	// --- telegram ---
 	BOT_OWNER_ID: numberField({
@@ -303,6 +310,34 @@ export const configSchema = {
 		path: ["llm", "embedding_model"],
 		apiKey: "openai_embedding_model",
 		default: "text-embedding-3-small",
+		updatable: true,
+		exposed: true,
+	}),
+	RERANKER_URL: stringField({
+		path: ["llm", "reranker_url"],
+		apiKey: "reranker_url",
+		default: "",
+		updatable: true,
+		exposed: true,
+		allowEmpty: true,
+	}),
+	RERANKER_TIMEOUT_MS: numberField({
+		path: ["llm", "reranker_timeout_ms"],
+		default: 350,
+		min: 50,
+		max: 5000,
+		integer: true,
+	}),
+	RERANKER_MIN_SCORE: numberField({
+		path: ["llm", "reranker_min_score"],
+		default: 0.35,
+		min: 0,
+		max: 1,
+	}),
+	ENABLE_QUERY_REWRITE: booleanField({
+		path: ["llm", "enable_query_rewrite"],
+		apiKey: "enable_query_rewrite",
+		default: true,
 		updatable: true,
 		exposed: true,
 	}),

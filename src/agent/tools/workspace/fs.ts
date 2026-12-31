@@ -10,6 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, extname, join } from "node:path";
+import { SAFE_SESSION_ID_REGEX } from "../../../../sandbox/lib/config";
 import {
 	getDirectorySizeBytes as computeDirectorySizeBytes,
 	resolveSafePath as resolveSafeWorkspacePath,
@@ -19,7 +20,6 @@ import logger from "../../../utils/logger";
 import { inferArtifactType } from "../../sanitizer";
 import type { ArtifactMediaType } from "../../types";
 
-const SAFE_SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_SESSION_DIR_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MAX_TEXT_READ_BYTES = 512 * 1024; // 512 KB
 export const MAX_ARTIFACT_SEND_BYTES = 10 * 1024 * 1024; // 10 MB

@@ -6,6 +6,8 @@ import type {
 	Memory,
 	MemoryCategory,
 	Persona,
+	RerankerHealth,
+	RetrievalTrace,
 	StatsResponse,
 	TelegramUser,
 	ToolTrace,
@@ -247,6 +249,34 @@ export const api = {
 					body: JSON.stringify({ memories }),
 				},
 			),
+		retrievalTraces: (params?: { chatId?: string; limit?: number }) => {
+			const searchParams = new URLSearchParams();
+			if (params?.chatId) searchParams.append("chat_id", params.chatId);
+			if (params?.limit) searchParams.append("limit", String(params.limit));
+			const qs = searchParams.toString();
+			return apiFetch<{ traces: RetrievalTrace[]; reranker: RerankerHealth }>(
+				`/api/memories/retrieval/traces${qs ? `?${qs}` : ""}`,
+			);
+		},
+		retrievalPlayground: (data: {
+			chatId: string;
+			query: string;
+			topK?: number;
+			useReranker?: boolean;
+			allowLlmRewrite?: boolean;
+		}) =>
+			apiFetch<{
+				retrieved: Array<{
+					id: number;
+					text: string;
+					category: MemoryCategory;
+					score: number;
+				}>;
+				trace: RetrievalTrace;
+			}>("/api/memories/retrieval/playground", {
+				method: "POST",
+				body: JSON.stringify(data),
+			}),
 	},
 	settings: {
 		get: () => apiFetch<BotSettings>("/api/settings"),

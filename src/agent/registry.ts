@@ -97,14 +97,6 @@ class ToolRegistry {
 		return enabled;
 	}
 
-	public get count(): number {
-		let total = 0;
-		for (const tool of this.tools.values()) {
-			if (this.isToolActive(tool)) total++;
-		}
-		return total;
-	}
-
 	public isMutatingTool(name: string): boolean {
 		return Boolean(this.getTool(name)?.mutatesState);
 	}

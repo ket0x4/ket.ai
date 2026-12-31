@@ -12,6 +12,43 @@ import { visionTierSupportsImages } from "../llm/capabilities";
 import { checkAndRunBackgroundMemoryExtraction } from "../memory/memoryWorker";
 import { describeImage, transcribeAudio } from "../perception/mediaPerception";
 
+async function processBackgroundMedia(
+	ctx: Context,
+	chatIdStr: string,
+	messageId: number,
+	fileId: string,
+	mediaType: "voice" | "photo",
+	actionLabel: string,
+	perceive: (download: { buffer: Buffer; filePath: string }) => Promise<string>,
+): Promise<void> {
+	try {
+		const downloadResult = await downloadTelegramFileById(
+			ctx,
+			fileId,
+			mediaType,
+		);
+		if (isDownloadError(downloadResult)) {
+			logger.warn(
+				`[Multimodal Perception] Could not download ${mediaType} message ${messageId} in chat ${chatIdStr}: ${downloadResult.error}`,
+			);
+			return;
+		}
+
+		const updatedText = await perceive(downloadResult);
+		Repository.updateMessageText(chatIdStr, messageId, updatedText);
+		logger.info(
+			`[Multimodal Perception] ${actionLabel} for msg ${messageId} in chat ${chatIdStr}: "${updatedText}"`,
+		);
+
+		checkAndRunBackgroundMemoryExtraction(chatIdStr).catch(() => {});
+	} catch (err) {
+		logger.error(
+			`[Multimodal Perception] Error processing background ${mediaType} for msg ${messageId}:`,
+			err,
+		);
+	}
+}
+
 async function processBackgroundVoice(
 	ctx: Context,
 	chatIdStr: string,
@@ -19,37 +56,21 @@ async function processBackgroundVoice(
 	fileId: string,
 	mimeType?: string,
 ): Promise<void> {
-	try {
-		const downloadResult = await downloadTelegramFileById(ctx, fileId, "voice");
-		if (isDownloadError(downloadResult)) {
-			logger.warn(
-				`[Multimodal Perception] Could not download voice message ${messageId} in chat ${chatIdStr}: ${downloadResult.error}`,
-			);
-			return;
-		}
-
-		const resolvedMime = getAudioMimeType(downloadResult.filePath, mimeType);
-		const transcription = await transcribeAudio(
-			downloadResult.buffer,
-			resolvedMime,
-		);
-
-		const updatedText = transcription.trim()
-			? `[Voice Message]: ${transcription.trim()}`
-			: "[Voice Message: (Silent / No speech)]";
-
-		Repository.updateMessageText(chatIdStr, messageId, updatedText);
-		logger.info(
-			`[Multimodal Perception] Voice transcribed for msg ${messageId} in chat ${chatIdStr}: "${updatedText}"`,
-		);
-
-		checkAndRunBackgroundMemoryExtraction(chatIdStr).catch(() => {});
-	} catch (err) {
-		logger.error(
-			`[Multimodal Perception] Error processing background voice for msg ${messageId}:`,
-			err,
-		);
-	}
+	return processBackgroundMedia(
+		ctx,
+		chatIdStr,
+		messageId,
+		fileId,
+		"voice",
+		"Voice transcribed",
+		async ({ buffer, filePath }) => {
+			const resolvedMime = getAudioMimeType(filePath, mimeType);
+			const transcription = await transcribeAudio(buffer, resolvedMime);
+			return transcription.trim()
+				? `[Voice Message]: ${transcription.trim()}`
+				: "[Voice Message: (Silent / No speech)]";
+		},
+	);
 }
 
 async function processBackgroundPhoto(
@@ -59,44 +80,23 @@ async function processBackgroundPhoto(
 	fileId: string,
 	caption?: string,
 ): Promise<void> {
-	try {
-		const downloadResult = await downloadTelegramFileById(ctx, fileId, "photo");
-		if (isDownloadError(downloadResult)) {
-			logger.warn(
-				`[Multimodal Perception] Could not download photo message ${messageId} in chat ${chatIdStr}: ${downloadResult.error}`,
-			);
-			return;
-		}
-
-		const description = await describeImage(
-			downloadResult.buffer,
-			"image/jpeg",
-			caption,
-		);
-
-		let updatedText = "";
-		if (description.trim()) {
-			updatedText = caption?.trim()
-				? `[Image - "${caption.trim()}"]: ${description.trim()}`
-				: `[Image]: ${description.trim()}`;
-		} else if (caption?.trim()) {
-			updatedText = `[Image]: ${caption.trim()}`;
-		} else {
-			updatedText = `[Image]`;
-		}
-
-		Repository.updateMessageText(chatIdStr, messageId, updatedText);
-		logger.info(
-			`[Multimodal Perception] Photo described for msg ${messageId} in chat ${chatIdStr}: "${updatedText}"`,
-		);
-
-		checkAndRunBackgroundMemoryExtraction(chatIdStr).catch(() => {});
-	} catch (err) {
-		logger.error(
-			`[Multimodal Perception] Error processing background photo for msg ${messageId}:`,
-			err,
-		);
-	}
+	return processBackgroundMedia(
+		ctx,
+		chatIdStr,
+		messageId,
+		fileId,
+		"photo",
+		"Photo described",
+		async ({ buffer }) => {
+			const description = await describeImage(buffer, "image/jpeg", caption);
+			if (description.trim()) {
+				return caption?.trim()
+					? `[Image - "${caption.trim()}"]: ${description.trim()}`
+					: `[Image]: ${description.trim()}`;
+			}
+			return caption?.trim() ? `[Image]: ${caption.trim()}` : "[Image]";
+		},
+	);
 }
 
 interface ExtractedMediaInfo {

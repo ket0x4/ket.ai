@@ -5,7 +5,10 @@ import { startServer, stopServer } from "./server/index";
 import { startBot, stopBot } from "./services/bot/index";
 import { jobManager } from "./services/jobs";
 import { logModelRoutingSummary } from "./services/llm/modelRouter";
-import { UNUSED_MEMORY_DECAY_DAYS } from "./services/memory/constants";
+import {
+	RETRIEVAL_TRACE_TTL_DAYS,
+	UNUSED_MEMORY_DECAY_DAYS,
+} from "./services/memory/constants";
 import { reindexStaleMemoriesBatch } from "./services/memory/reindex";
 import logger from "./utils/logger";
 
@@ -32,6 +35,11 @@ function registerMaintenanceJobs(): void {
 	});
 	jobManager.registerMaintenanceTask("reindex-stale-embeddings", async () => {
 		await reindexStaleMemoriesBatch();
+	});
+	jobManager.registerMaintenanceTask("prune-retrieval-traces", () => {
+		const cutoff =
+			Math.floor(Date.now() / 1000) - RETRIEVAL_TRACE_TTL_DAYS * 86400;
+		Repository.pruneRetrievalTraces(cutoff);
 	});
 }
 

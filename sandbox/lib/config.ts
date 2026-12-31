@@ -2,6 +2,8 @@ export const PORT = Number(process.env.SANDBOX_PORT || 8080);
 export const MAX_TIMEOUT_MS = 300_000; // 5 minutes
 export const DEFAULT_TIMEOUT_MS = 45_000;
 export const MAX_OUTPUT_BYTES = 256 * 1024; // 256 KB per stream
+export const TRUNCATED_SUFFIX =
+	"\n\n[... output truncated due to 256KB limit ...]";
 export const MAX_ARTIFACT_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB (Telegram bot limit)
 export const MAX_ARTIFACTS_COUNT = 5;
 export const MAX_ARTIFACT_SCAN_DEPTH = 3;

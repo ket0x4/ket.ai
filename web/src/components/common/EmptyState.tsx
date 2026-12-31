@@ -1,7 +1,7 @@
 import type { ElementType, FC } from "react";
 import { cn } from "@/lib/utils";
 
-export interface EmptyStateProps {
+interface EmptyStateProps {
 	icon?: ElementType;
 	title: string;
 	description?: string;

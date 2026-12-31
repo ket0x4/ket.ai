@@ -5,6 +5,7 @@ import {
 	handleMemoriesGet,
 	handleMemoriesPost,
 } from "./memories/crud";
+import { handleRetrievalMemoryRoutes } from "./memories/retrieval";
 
 export function handleMemoryRoutes(
 	pathname: string,
@@ -16,6 +17,9 @@ export function handleMemoryRoutes(
 		if (req.method === "GET") return handleMemoriesGet(url, auth);
 		if (req.method === "POST") return handleMemoriesPost(req, auth);
 	}
+
+	const retrievalRes = handleRetrievalMemoryRoutes(pathname, req, url, auth);
+	if (retrievalRes) return retrievalRes;
 
 	const batchRes = handleBatchMemoryRoutes(pathname, req, auth);
 	if (batchRes) return batchRes;

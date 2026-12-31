@@ -5,11 +5,11 @@ import {
 	KERNEL_IDLE_TTL_MS,
 	KERNEL_MAX_CONCURRENT,
 	MAX_OUTPUT_BYTES,
+	TRUNCATED_SUFFIX,
 } from "./config";
 import { getSafeEnv } from "./workspace";
 
 const WORKER_SCRIPT = join(import.meta.dir, "kernel_worker.py");
-const TRUNCATED_SUFFIX = "\n\n[... output truncated due to 256KB limit ...]";
 const MAX_PROTOCOL_LINE_CHARS = 1024 * 1024; // 1 MB safety cap
 
 export interface KernelExecutionResult {

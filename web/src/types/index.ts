@@ -118,6 +118,8 @@ export interface BotSettings {
 	openai_base_url?: string;
 	openai_embedding_model?: string;
 	openai_embedding_base_url?: string;
+	reranker_url?: string;
+	enable_query_rewrite?: boolean;
 	default_reply_probability?: number;
 	enable_spontaneous_replies?: boolean;
 	chat_history_limit?: number;
@@ -147,6 +149,57 @@ export interface ToolTrace {
 	args: Record<string, unknown> | unknown;
 	result?: Record<string, unknown> | unknown;
 	timestamp: string;
+}
+
+interface RetrievalTraceLatency {
+	rewriteMs: number;
+	embedMs: number;
+	denseMs: number;
+	ftsMs: number;
+	rerankMs: number;
+	totalMs: number;
+}
+
+interface RetrievalTraceCandidate {
+	id: number;
+	text: string;
+	category: MemoryCategory;
+	userId: number | null;
+	cosSim: number;
+	ftsRank: number | null;
+	rrfScore: number;
+	rerankScore: number | null;
+	actrBonus: number;
+	finalScore: number;
+	selected: boolean;
+	dropReason?: string;
+}
+
+export interface RetrievalTrace {
+	id?: number;
+	chatId: string;
+	source: "turn" | "agentic" | "playground";
+	rawQuery: string;
+	semanticQuery: string;
+	ftsQuery: string;
+	usedLlmRewrite: boolean;
+	usedReranker: boolean;
+	rerankerModel?: string | null;
+	denseCount: number;
+	ftsCount: number;
+	selectedCount: number;
+	latency: RetrievalTraceLatency;
+	candidates: RetrievalTraceCandidate[];
+	createdAt?: number;
+}
+
+export interface RerankerHealth {
+	configured: boolean;
+	healthy: boolean;
+	url: string;
+	model?: string;
+	embeddingsEnabled?: boolean;
+	error?: string;
 }
 
 export interface BaseTabProps<T = unknown> {

@@ -112,9 +112,6 @@ export const stmts = {
 	getUserMemberChatIds: db.prepare(
 		"SELECT DISTINCT chat_id FROM messages WHERE user_id = ?",
 	),
-	getUserMemories: db.prepare(
-		"SELECT id, chat_id, content, embedding, embedding_model, embedding_dim, created_at, updated_at, user_id, category, expires_at, access_count, last_accessed_at FROM memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 5000",
-	),
 	getUserStats: db.prepare(
 		`SELECT 
        (SELECT COUNT(*) FROM messages WHERE user_id = ?) as total_messages,

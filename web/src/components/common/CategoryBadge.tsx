@@ -3,7 +3,7 @@ import { MEMORY_CATEGORIES } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import type { MemoryCategory } from "@/types";
 
-export interface CategoryBadgeProps {
+interface CategoryBadgeProps {
 	category?: MemoryCategory | string;
 	className?: string;
 }
