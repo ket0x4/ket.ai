@@ -113,26 +113,31 @@ function convertOpenAiUserMessage(
 	allowVision: boolean,
 ): OpenAI.Chat.Completions.ChatCompletionUserMessageParam {
 	if (msg.media) {
-		const isImage = msg.media.mimeType.toLowerCase().startsWith("image/");
-		if (isImage && !allowVision) {
+		const mediaItems = Array.isArray(msg.media) ? msg.media : [msg.media];
+		const hasImage = mediaItems.some((m) =>
+			m.mimeType.toLowerCase().startsWith("image/"),
+		);
+		if (hasImage && !allowVision) {
 			const baseText = msg.content || "";
+			const note =
+				mediaItems.length > 1
+					? `[${mediaItems.length} images attached, but current model does not support vision.]`
+					: "[Image attached, but current model does not support vision.]";
 			return {
 				role: "user",
-				content: baseText
-					? `${baseText}\n[Image attached, but current model does not support vision.]`
-					: "[Image attached, but current model does not support vision.]",
+				content: baseText ? `${baseText}\n${note}` : note,
 			};
 		}
 		return {
 			role: "user",
 			content: [
 				{ type: "text", text: msg.content || "" },
-				{
-					type: "image_url",
+				...mediaItems.map((m) => ({
+					type: "image_url" as const,
 					image_url: {
-						url: `data:${msg.media.mimeType};base64,${msg.media.buffer.toString("base64")}`,
+						url: `data:${m.mimeType};base64,${m.buffer.toString("base64")}`,
 					},
-				},
+				})),
 			],
 		};
 	}
@@ -387,9 +392,13 @@ class OpenAiProvider implements LlmProvider {
 		const client = getOpenAiClient();
 		const startedAt = Date.now();
 		const resolved = resolveModelForTier(options?.tier ?? "primary");
-		const hasImageInput = messages.some((m) =>
-			m.media?.mimeType.toLowerCase().startsWith("image/"),
-		);
+		const hasImageInput = messages.some((m) => {
+			if (!m.media) return false;
+			const items = Array.isArray(m.media) ? m.media : [m.media];
+			return items.some((item) =>
+				item.mimeType.toLowerCase().startsWith("image/"),
+			);
+		});
 		const initialAllowVision = modelSupportsVision(resolved.model);
 		if (hasImageInput && !initialAllowVision) {
 			logger.debug(

@@ -1,37 +1,19 @@
 import { createHash } from "node:crypto";
 import { type Context, InputFile, InputMediaBuilder } from "grammy";
 import type { GeneratedMediaArtifact } from "../../agent/types";
+import { CONFIG } from "../../config";
 import logger from "../../utils/logger";
-import { markdownToTelegramHtml, sendLongMessage } from "../../utils/message";
+import {
+	findSplitPoint,
+	markdownToTelegramHtml,
+	sendLongMessage,
+} from "../../utils/message";
 import type { ToolNotifier } from "./toolNotifier";
 
 function formatFileSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getArtifactEmoji(type: string, filename: string): string {
-	if (type === "image") return "📊";
-	if (type === "video") return "🎬";
-	if (type === "audio") return "🎵";
-	const lower = filename.toLowerCase();
-	if (
-		lower.endsWith(".xlsx") ||
-		lower.endsWith(".xls") ||
-		lower.endsWith(".csv")
-	) {
-		return "📈";
-	}
-	if (lower.endsWith(".pdf")) return "📑";
-	if (
-		lower.endsWith(".zip") ||
-		lower.endsWith(".tar") ||
-		lower.endsWith(".gz")
-	) {
-		return "🗜️";
-	}
-	return "📁";
 }
 
 function computeBufferHash(buf: Buffer): string {
@@ -72,22 +54,6 @@ interface CaptionSplitResult {
 	overflowMarkdown?: string;
 }
 
-function findMarkdownSplitPoint(text: string, maxChars: number): number {
-	const paraBreak = text.lastIndexOf("\n\n", maxChars);
-	if (paraBreak > maxChars * 0.4) return paraBreak;
-
-	const lineBreak = text.lastIndexOf("\n", maxChars);
-	if (lineBreak > maxChars * 0.4) return lineBreak;
-
-	const sentenceBreak = text.lastIndexOf(". ", maxChars);
-	if (sentenceBreak > maxChars * 0.4) return sentenceBreak + 1;
-
-	const spaceBreak = text.lastIndexOf(" ", maxChars);
-	if (spaceBreak > maxChars * 0.4) return spaceBreak;
-
-	return maxChars;
-}
-
 function tryConvertHtmlUnderLimit(
 	text: string,
 	limit = 1024,
@@ -117,7 +83,10 @@ function splitCaptionAndOverflow(
 		return { captionHtml: wholeHtml, captionPlain: trimmed };
 	}
 
-	const splitIdx = findMarkdownSplitPoint(trimmed, maxChars);
+	const splitIdx = findSplitPoint(trimmed, maxChars, {
+		minRatio: 0.4,
+		preferSentence: true,
+	});
 	let head = trimmed.slice(0, splitIdx).trim();
 	const overflow = trimmed.slice(splitIdx).trim();
 
@@ -141,8 +110,7 @@ async function sendSingleArtifact(
 	replyToMessageId?: number,
 ): Promise<void> {
 	const sizeText = formatFileSize(art.sizeBytes || art.buffer.length);
-	const emoji = getArtifactEmoji(art.type, art.filename);
-	const fallbackCaption = `${emoji} ${art.filename} (${sizeText})`;
+	const fallbackCaption = `${art.filename} (${sizeText})`;
 
 	const caption =
 		captionInfo?.html || captionInfo?.plain || art.caption || fallbackCaption;
@@ -341,12 +309,17 @@ async function deliverArtifactsWithReply(
 	}
 }
 
+/** After this long, the answer is sent as a new message (which pings) instead of an edit (which doesn't). */
+const EDIT_IN_PLACE_MAX_AGE_MS = 10_000;
+
 /**
  * High-level response delivery orchestrator:
  * - If artifacts exist: deletes status message and delivers media with reply as caption.
- * - If no artifacts: edits status message in place with text reply, eliminating UI flicker.
+ * - If the status message is fresh: edits it in place with the reply.
+ * - If the status message is old (long tool run or long queue wait): deletes it and
+ *   sends the reply as a new message so the user gets a notification.
  */
-export async function deliverResponseWithArtifacts(
+async function deliverResponseWithArtifacts(
 	ctx: Context,
 	reply: string,
 	artifacts: GeneratedMediaArtifact[],
@@ -359,15 +332,92 @@ export async function deliverResponseWithArtifacts(
 		return;
 	}
 
-	const statusMsgId = notifier.getStatusMessageId();
-	await sendLongMessage(ctx, reply, {
+	const editInPlace =
+		notifier.getStatusMessageId() !== undefined &&
+		notifier.getStatusAgeMs() < EDIT_IN_PLACE_MAX_AGE_MS;
+	if (!editInPlace || !reply.trim()) {
+		await notifier.cleanup();
+		await sendLongMessage(ctx, reply, {
+			reply_to_message_id: replyToMessageId,
+		});
+		return;
+	}
+
+	const statusMsgId = await notifier.release();
+	const result = await sendLongMessage(ctx, reply, {
 		reply_to_message_id: replyToMessageId,
 		edit_message_id: statusMsgId,
 	});
+	if (statusMsgId && !result.edited && ctx.chat) {
+		// The edit failed and the reply went out as a new message; drop the stale status.
+		await ctx.api.deleteMessage(ctx.chat.id, statusMsgId).catch(() => {});
+	}
+}
 
-	if (statusMsgId) {
-		notifier.markCleanedWithoutDeletion();
-	} else {
+function isTimeoutAbort(signal: AbortSignal): boolean {
+	const reason = signal.reason as { name?: string } | undefined;
+	return reason?.name === "TimeoutError";
+}
+
+function formatDuration(ms: number): string {
+	const minutes = Math.round(ms / 60_000);
+	return minutes >= 1 ? `${minutes}m` : `${Math.round(ms / 1000)}s`;
+}
+
+/**
+ * Final step of every generation: delivers the reply, or tells the user in one
+ * short line why there isn't one. Never leaves a status message behind.
+ */
+export async function finishGeneration(
+	ctx: Context,
+	notifier: ToolNotifier,
+	options: {
+		reply: string;
+		artifacts: GeneratedMediaArtifact[];
+		replyToMessageId?: number;
+		signal?: AbortSignal;
+		logPrefix?: string;
+	},
+): Promise<void> {
+	const { reply, artifacts, replyToMessageId, signal } = options;
+	const logPrefix = options.logPrefix ?? "[Chat]";
+	const replyParams = replyToMessageId
+		? {
+				reply_parameters: {
+					message_id: replyToMessageId,
+					allow_sending_without_reply: true,
+				},
+			}
+		: undefined;
+
+	try {
+		if (!reply.trim() && artifacts.length === 0) {
+			await notifier.cleanup();
+			// A manual /stop already answers with its own confirmation.
+			if (signal?.aborted && isTimeoutAbort(signal)) {
+				await ctx.reply(
+					CONFIG.MESSAGES.generation_timed_out.replace(
+						"{duration}",
+						formatDuration(CONFIG.AGENT_TIMEOUT_MS),
+					),
+					replyParams,
+				);
+			}
+			return;
+		}
+
+		await deliverResponseWithArtifacts(
+			ctx,
+			reply,
+			artifacts,
+			notifier,
+			replyToMessageId,
+		);
+	} catch (err) {
+		logger.error(`${logPrefix} Failed to deliver reply:`, err);
 		await notifier.cleanup();
+		await ctx
+			.reply(CONFIG.MESSAGES.delivery_failed, replyParams)
+			.catch(() => {});
 	}
 }

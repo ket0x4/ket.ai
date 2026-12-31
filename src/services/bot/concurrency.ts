@@ -1,6 +1,11 @@
 // Global per-chat lock to prevent concurrency race conditions when generating replies
 const chatLocks = new Map<string, Promise<void>>();
 
+/** True while a reply is being generated (or queued) for this chat. */
+export function isChatBusy(chatId: string): boolean {
+	return chatLocks.has(chatId);
+}
+
 export async function withChatLock<T>(
 	chatId: string,
 	fn: () => Promise<T>,

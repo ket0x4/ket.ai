@@ -26,45 +26,35 @@ function parseSseFrame(raw: string): SandboxStreamEvent | null {
 
 // SSE parsing intentionally handles framing, decoding, and terminal-result state
 // in one place so JSON and streaming clients share identical wire semantics.
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: centralizes SSE framing state
 export async function readSseStream(
 	body: ReadableStream<Uint8Array>,
 	onEvent: (event: SandboxStreamEvent) => void,
 ): Promise<SandboxExecuteResponse | undefined> {
-	const reader = body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
 	let result: SandboxExecuteResponse | undefined;
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value) continue;
-
-			buffer += decoder.decode(value, { stream: true });
-			const parts = buffer.split("\n\n");
-			buffer = parts.pop() || "";
-			for (const part of parts) {
-				const event = parseSseFrame(part);
-				if (!event) continue;
-				onEvent(event);
-				if (event.type === "result" && event.data) {
-					result = event.data as SandboxExecuteResponse;
-				}
+	for await (const chunk of body) {
+		buffer += decoder.decode(chunk, { stream: true });
+		const parts = buffer.split("\n\n");
+		buffer = parts.pop() || "";
+		for (const part of parts) {
+			const event = parseSseFrame(part);
+			if (!event) continue;
+			onEvent(event);
+			if (event.type === "result" && event.data) {
+				result = event.data as SandboxExecuteResponse;
 			}
 		}
+	}
 
-		buffer += decoder.decode();
-		const finalEvent = parseSseFrame(buffer);
-		if (finalEvent) {
-			onEvent(finalEvent);
-			if (finalEvent.type === "result" && finalEvent.data) {
-				result = finalEvent.data as SandboxExecuteResponse;
-			}
+	buffer += decoder.decode();
+	const finalEvent = parseSseFrame(buffer);
+	if (finalEvent) {
+		onEvent(finalEvent);
+		if (finalEvent.type === "result" && finalEvent.data) {
+			result = finalEvent.data as SandboxExecuteResponse;
 		}
-	} finally {
-		reader.releaseLock();
 	}
 
 	return result;

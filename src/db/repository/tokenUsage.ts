@@ -7,31 +7,23 @@ export type TokenCallType =
 	| "memory"
 	| "structured";
 
-export interface TokenUsageRecord {
-	chatId?: string | null;
-	userId?: number | null;
-	model: string;
-	callType: TokenCallType;
+interface TokenCounts {
 	promptTokens: number;
 	completionTokens: number;
 	cachedTokens: number;
 }
 
-export interface TokenUsageSummary {
+export interface TokenUsageRecord extends TokenCounts {
+	chatId?: string | null;
+	userId?: number | null;
+	model: string;
+	callType: TokenCallType;
+}
+
+export interface TokenUsageSummary extends TokenCounts {
 	totalCalls: number;
-	promptTokens: number;
-	completionTokens: number;
-	cachedTokens: number;
 	cacheHitRate: number;
-	byCallType: Record<
-		string,
-		{
-			calls: number;
-			promptTokens: number;
-			completionTokens: number;
-			cachedTokens: number;
-		}
-	>;
+	byCallType: Record<string, TokenCounts & { calls: number }>;
 }
 
 function buildSummary(

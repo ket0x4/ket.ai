@@ -35,8 +35,8 @@ async function processBackgroundVoice(
 		);
 
 		const updatedText = transcription.trim()
-			? `[Ses Kaydı]: ${transcription.trim()}`
-			: `[Ses Kaydı: (Sessiz / Konuşma Yok)]`;
+			? `[Voice Message]: ${transcription.trim()}`
+			: "[Voice Message: (Silent / No speech)]";
 
 		Repository.updateMessageText(chatIdStr, messageId, updatedText);
 		logger.info(
@@ -119,7 +119,7 @@ function resolveInitialMediaText(
 ): string | undefined {
 	if (textContent) return textContent;
 	if (photoFileId) return "[Image]";
-	if (voiceFileId) return "[Ses Kaydı]";
+	if (voiceFileId) return "[Voice Message]";
 	if (documentFileName) return `[Document: ${documentFileName}]`;
 	if (documentFileId) return "[Document]";
 	return undefined;

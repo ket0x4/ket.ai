@@ -142,7 +142,9 @@ function estimatePayloadSize(
 
 	for (const msg of messages) {
 		totalChars += estimateMessageChars(msg);
-		if (msg.media) mediaCount++;
+		if (msg.media) {
+			mediaCount += Array.isArray(msg.media) ? msg.media.length : 1;
+		}
 	}
 
 	return { totalChars, mediaCount };

@@ -20,9 +20,10 @@ import {
 	triggerBackgroundMediaPerception,
 } from "./mediaPerception";
 import { installOutgoingArchiveInterceptor } from "./outgoingArchive";
-import { checkRateLimit } from "./rateLimit";
+import { checkRateLimit, shouldNotifyOnce } from "./rateLimit";
 
 export { withChatLock } from "./concurrency";
+export { type QueuedNote, runChatTurn } from "./turn";
 export { withTyping } from "./typing";
 // Public API re-exports (preserves the original `services/bot` surface).
 export { bot, botUsername };
@@ -41,6 +42,47 @@ function isOptCommandText(text: string): boolean {
 	return OPT_COMMAND_REGEX.test(text.trim());
 }
 
+function isDirectedMessage(
+	chatType: string | undefined,
+	msg: {
+		text?: string;
+		caption?: string;
+		reply_to_message?: { from?: { username?: string } };
+	} | null,
+): boolean {
+	if (chatType === "private") return true;
+	if (!msg) return false;
+	const text = msg.text || msg.caption || "";
+	if (text.startsWith("/")) return true;
+	if (!botUsername) return false;
+	return (
+		text.includes(`@${botUsername}`) ||
+		msg.reply_to_message?.from?.username === botUsername
+	);
+}
+
+const BOT_COMMANDS = [
+	{ command: "help", description: "Show available commands and capabilities" },
+	{ command: "stop", description: "Cancel the current response" },
+	{ command: "remember", description: "Save a fact to memory" },
+	{ command: "app", description: "Open the admin and memory dashboard" },
+	{
+		command: "spontaneous",
+		description: "Toggle spontaneous replies (Admin)",
+	},
+	{ command: "prob", description: "Set spontaneous reply probability (Admin)" },
+	{
+		command: "reset_sandbox",
+		description: "Clear sandbox workspace files (Admin)",
+	},
+	{
+		command: "reset",
+		description: "Clear chat history, memories, and workspace (Admin)",
+	},
+	{ command: "optout", description: "Opt out of bot processing and memories" },
+	{ command: "optin", description: "Opt back in to bot interactions" },
+];
+
 /**
  * Initializes and configures the bot.
  */
@@ -49,6 +91,10 @@ async function initBot() {
 	const me = await bot.api.getMe();
 	setBotUsername(me.username);
 	logger.info(`[Bot] Initialized as @${botUsername}`);
+
+	void bot.api.setMyCommands(BOT_COMMANDS).catch((err) => {
+		logger.warn("[Bot] Failed to register bot commands:", err);
+	});
 
 	// Global error handler so a single failing update never crashes the process.
 	bot.catch((err) => {
@@ -110,6 +156,24 @@ async function initBot() {
 			logger.debug(
 				`[RateLimit] Dropped message from user ${from.id} (${from.first_name}) in chat ${ctx.chat?.id}: exceeded ${limit}/min`,
 			);
+			const msg = ctx.message;
+			if (
+				isDirectedMessage(ctx.chat?.type, msg ?? null) &&
+				shouldNotifyOnce(`msg-notice:${from.id}`)
+			) {
+				await ctx
+					.reply(CONFIG.MESSAGES.user_rate_limited, {
+						...(msg?.message_id
+							? {
+									reply_parameters: {
+										message_id: msg.message_id,
+										allow_sending_without_reply: true,
+									},
+								}
+							: {}),
+					})
+					.catch(() => {});
+			}
 			return;
 		}
 		return await next();

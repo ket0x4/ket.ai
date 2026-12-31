@@ -58,6 +58,47 @@ interface SearchMemoryArgs {
 	limit?: number;
 }
 
+function resolveSearchContext(
+	context: ToolExecutionContext | undefined,
+	rawQuery: string | undefined,
+	person: string | undefined,
+	require: "query" | "queryOrPerson",
+):
+	| {
+			ok: true;
+			chatId: string;
+			query: string;
+			userId?: number;
+			displayName?: string;
+	  }
+	| { ok: false; error: string } {
+	const chatId = context?.chatId;
+	if (!chatId) return { ok: false, error: "Chat context is missing." };
+
+	const query = (rawQuery || "").trim();
+	if (require === "query" && !query) {
+		return { ok: false, error: "Query cannot be empty." };
+	}
+
+	const resolved = resolvePersonUserId(chatId, person);
+	if (resolved.error) return { ok: false, error: resolved.error };
+
+	if (require === "queryOrPerson" && !query && !resolved.userId) {
+		return {
+			ok: false,
+			error: "Provide at least a 'query' or a 'person' to search history.",
+		};
+	}
+
+	return {
+		ok: true,
+		chatId,
+		query,
+		userId: resolved.userId,
+		displayName: resolved.displayName,
+	};
+}
+
 export const searchMemoryTool: AgentTool<SearchMemoryArgs, unknown> = {
 	name: "search_memory",
 	description:
@@ -88,16 +129,10 @@ export const searchMemoryTool: AgentTool<SearchMemoryArgs, unknown> = {
 		required: ["query"],
 	},
 	execute: async (args, context?: ToolExecutionContext) => {
-		const chatId = context?.chatId;
-		if (!chatId) return { success: false, error: "Chat context is missing." };
-
-		const query = (args.query || "").trim();
-		if (!query) return { success: false, error: "Query cannot be empty." };
-
-		const resolved = resolvePersonUserId(chatId, args.person);
-		if (resolved.error) {
-			return { success: false, error: resolved.error };
-		}
+		const ctx = resolveSearchContext(context, args.query, args.person, "query");
+		if (!ctx.ok) return { success: false, error: ctx.error };
+		const { chatId, query } = ctx;
+		const resolved = { userId: ctx.userId, displayName: ctx.displayName };
 
 		const hits = await searchMemoriesAgentic(chatId, query, {
 			filterUserId: resolved.userId,
@@ -231,20 +266,15 @@ export const searchChatHistoryTool: AgentTool<SearchChatHistoryArgs, unknown> =
 			},
 		},
 		execute: async (args, context?: ToolExecutionContext) => {
-			const chatId = context?.chatId;
-			if (!chatId) return { success: false, error: "Chat context is missing." };
-
-			const query = (args.query || "").trim();
-			const resolved = resolvePersonUserId(chatId, args.person);
-			if (resolved.error) {
-				return { success: false, error: resolved.error };
-			}
-			if (!query && !resolved.userId) {
-				return {
-					success: false,
-					error: "Provide at least a 'query' or a 'person' to search history.",
-				};
-			}
+			const ctx = resolveSearchContext(
+				context,
+				args.query,
+				args.person,
+				"queryOrPerson",
+			);
+			if (!ctx.ok) return { success: false, error: ctx.error };
+			const { chatId, query } = ctx;
+			const resolved = { userId: ctx.userId };
 
 			const days =
 				typeof args.days === "number" && Number.isFinite(args.days)

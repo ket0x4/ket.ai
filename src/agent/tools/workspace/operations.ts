@@ -145,21 +145,40 @@ function checkAborted(signal?: AbortSignal): string | null {
 	return signal?.aborted ? "Operation cancelled." : null;
 }
 
+function prepareFileOperation(
+	rawFilename: string | undefined,
+	context?: ToolExecutionContext,
+):
+	| { ok: true; filename: string }
+	| { ok: false; failure: { success: false; filename: ""; error: string } } {
+	const aborted = checkAborted(context?.signal);
+	if (aborted) {
+		return {
+			ok: false,
+			failure: { success: false, filename: "", error: aborted },
+		};
+	}
+	const filename = validateFilename(rawFilename);
+	if (!filename) {
+		return {
+			ok: false,
+			failure: {
+				success: false,
+				filename: "",
+				error: "Filename parameter is required.",
+			},
+		};
+	}
+	return { ok: true, filename };
+}
+
 export async function readWorkspaceFile(
 	args: ReadWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<ReadWorkspaceFileResult> {
-	const aborted = checkAborted(context?.signal);
-	if (aborted) return { success: false, filename: "", error: aborted };
-
-	const filename = validateFilename(args.filename);
-	if (!filename) {
-		return {
-			success: false,
-			filename: "",
-			error: "Filename parameter is required.",
-		};
-	}
+	const prep = prepareFileOperation(args.filename, context);
+	if (!prep.ok) return prep.failure;
+	const { filename } = prep;
 
 	const resolvedSessionId = resolveSessionId(context, args.sessionId);
 
@@ -218,21 +237,12 @@ export async function writeWorkspaceFile(
 	args: WriteWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<WriteWorkspaceFileResult> {
-	const aborted = checkAborted(context?.signal);
-	if (aborted) return { success: false, filename: "", error: aborted };
-
-	const filename = validateFilename(args.filename);
-	if (!filename) {
-		return {
-			success: false,
-			filename: "",
-			error: "Filename parameter is required.",
-		};
-	}
+	const prep = prepareFileOperation(args.filename, context);
+	if (!prep.ok) return prep.failure;
 
 	return writeWorkspaceBuffer(
 		resolveSessionId(context, args.sessionId),
-		filename,
+		prep.filename,
 		Buffer.from(args.content ?? "", "utf-8"),
 	);
 }
@@ -252,17 +262,9 @@ export async function editWorkspaceFile(
 	args: EditWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<EditWorkspaceFileResult> {
-	const aborted = checkAborted(context?.signal);
-	if (aborted) return { success: false, filename: "", error: aborted };
-
-	const filename = validateFilename(args.filename);
-	if (!filename) {
-		return {
-			success: false,
-			filename: "",
-			error: "Filename parameter is required.",
-		};
-	}
+	const prep = prepareFileOperation(args.filename, context);
+	if (!prep.ok) return prep.failure;
+	const { filename } = prep;
 	if (!args.old_string) {
 		return {
 			success: false,
@@ -537,17 +539,9 @@ export async function sendWorkspaceFile(
 	args: SendWorkspaceFileArgs,
 	context?: ToolExecutionContext,
 ): Promise<SendWorkspaceFileResult> {
-	const aborted = checkAborted(context?.signal);
-	if (aborted) return { success: false, filename: "", error: aborted };
-
-	const filename = validateFilename(args.filename);
-	if (!filename) {
-		return {
-			success: false,
-			filename: "",
-			error: "Filename parameter is required.",
-		};
-	}
+	const prep = prepareFileOperation(args.filename, context);
+	if (!prep.ok) return prep.failure;
+	const { filename } = prep;
 
 	const lowerFilename = filename.toLowerCase();
 	if (context?.sentFiles?.has(lowerFilename)) {

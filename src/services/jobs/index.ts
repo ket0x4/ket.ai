@@ -57,29 +57,27 @@ class BackgroundJobManager {
 		this.maintenanceTasks.push({ name, fn });
 	}
 
+	private runMaintenanceSweep(): void {
+		if (this.shuttingDown) return;
+		for (const task of this.maintenanceTasks) {
+			this.enqueue(`maintenance:${task.name}`, async () => {
+				await task.fn();
+			});
+		}
+	}
+
 	startMaintenanceLoop(): void {
 		if (this.maintenanceTimer) return;
 		logger.info(
 			`[Jobs] Starting maintenance scheduler (${this.maintenanceTasks.length} task(s), interval=60m).`,
 		);
-		this.maintenanceTimer = setInterval(() => {
-			if (this.shuttingDown) return;
-			for (const task of this.maintenanceTasks) {
-				this.enqueue(`maintenance:${task.name}`, async () => {
-					await task.fn();
-				});
-			}
-		}, MAINTENANCE_INTERVAL_MS);
+		this.maintenanceTimer = setInterval(
+			() => this.runMaintenanceSweep(),
+			MAINTENANCE_INTERVAL_MS,
+		);
 
 		// Also run an initial maintenance sweep 15s after startup (non-blocking).
-		const bootTimer = setTimeout(() => {
-			if (this.shuttingDown) return;
-			for (const task of this.maintenanceTasks) {
-				this.enqueue(`maintenance:${task.name}`, async () => {
-					await task.fn();
-				});
-			}
-		}, 15_000);
+		const bootTimer = setTimeout(() => this.runMaintenanceSweep(), 15_000);
 		bootTimer.unref?.();
 		this.maintenanceTimer.unref?.();
 	}

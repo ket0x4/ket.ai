@@ -1,14 +1,17 @@
 import type { Bot, Context } from "grammy";
 import { mergeAgentEventHandlers } from "../agent/index";
-import {
-	createToolNotifier,
-	deliverResponseWithArtifacts,
-} from "../bot/ui/index";
+import { createToolNotifier, finishGeneration } from "../bot/ui/index";
 import { CONFIG } from "../config";
 import { Repository } from "../db/repository/index";
 import { startGeneration } from "../services/bot/generation";
-import { botUsername, withChatLock, withTyping } from "../services/bot/index";
-import { checkRateLimit } from "../services/bot/rateLimit";
+import {
+	botUsername,
+	type QueuedNote,
+	runChatTurn,
+	withChatLock,
+	withTyping,
+} from "../services/bot/index";
+import { checkRateLimit, shouldNotifyOnce } from "../services/bot/rateLimit";
 import {
 	type GeneratedMediaArtifact,
 	LlmService,
@@ -45,7 +48,7 @@ function extractReplyMessageText(
 		return `[Document: ${replyToMsg.document.file_name || "file"}]`;
 	}
 	if (replyToMsg.voice || replyToMsg.audio) {
-		return dbMsg?.text || "[Ses Kaydı]";
+		return dbMsg?.text || "[Voice Message]";
 	}
 
 	if (dbMsg?.text) return dbMsg.text;
@@ -98,33 +101,56 @@ async function generateAndSendReply(
 	isSpontaneous: boolean,
 	replyToMessageId?: number,
 	targetMessage?: TargetMessageInfo,
+	queued?: QueuedNote,
 ): Promise<void> {
 	const chatSettings = Repository.getChat(chatIdStr);
-	if (!chatSettings) return;
+	if (!chatSettings) {
+		if (queued && ctx.chat) {
+			await ctx.api
+				.deleteMessage(ctx.chat.id, queued.messageId)
+				.catch(() => {});
+		}
+		return;
+	}
+
+	const logPrefix = isSpontaneous ? "[Spontaneous]" : "[Chat]";
+	const notifier = createToolNotifier(ctx, replyToMessageId, logPrefix, queued);
 
 	const genLimit = CONFIG.RATE_LIMIT_GENERATIONS_PER_MINUTE;
 	if (!checkRateLimit(`gen:${chatIdStr}`, genLimit)) {
 		logger.warn(
 			`[RateLimit] Skipping generation for chat ${chatIdStr}: exceeded ${genLimit} generations/min`,
 		);
+		await notifier.cleanup();
+		if (!isSpontaneous && shouldNotifyOnce(`gen-notice:${chatIdStr}`)) {
+			await ctx
+				.reply(CONFIG.MESSAGES.chat_rate_limited, {
+					...(replyToMessageId
+						? {
+								reply_parameters: {
+									message_id: replyToMessageId,
+									allow_sending_without_reply: true,
+								},
+							}
+						: {}),
+				})
+				.catch(() => {});
+		}
 		return;
 	}
 
-	// Concurrency: fetch active topic, history, replied photo, and replied document in parallel
-	const [activeTopic, history, mediaPayload, documentPayload] =
-		await Promise.all([
-			LlmService.ensureTopicSummary(chatIdStr, chatSettings.current_topic),
-			Promise.resolve(
-				Repository.getRecentMessages(chatIdStr, CONFIG.CHAT_HISTORY_LIMIT),
-			),
-			resolveRepliedMedia(ctx, chatIdStr),
-			resolveRepliedDocument(ctx, chatIdStr),
-		]);
+	// Concurrency: fetch history, replied photo, and replied document in parallel.
+	// Topic summary refreshes in the background after the reply so it never adds latency.
+	const activeTopic = chatSettings.current_topic || "";
+	const [history, mediaPayload, documentPayload] = await Promise.all([
+		Promise.resolve(
+			Repository.getRecentMessages(chatIdStr, CONFIG.CHAT_HISTORY_LIMIT),
+		),
+		resolveRepliedMedia(ctx, chatIdStr),
+		resolveRepliedDocument(ctx, chatIdStr),
+	]);
 
-	const logPrefix = isSpontaneous ? "[Spontaneous]" : "[Chat]";
-	const notifier = createToolNotifier(ctx, replyToMessageId, logPrefix);
 	const generatedArtifacts: GeneratedMediaArtifact[] = [];
-
 	const generation = startGeneration(chatIdStr);
 	let reply = "";
 	try {
@@ -147,13 +173,18 @@ async function generateAndSendReply(
 		generation.finish();
 	}
 
-	await deliverResponseWithArtifacts(
-		ctx,
+	await finishGeneration(ctx, notifier, {
 		reply,
-		generatedArtifacts,
-		notifier,
+		artifacts: generatedArtifacts,
 		replyToMessageId,
-	);
+		signal: generation.signal,
+		logPrefix,
+	});
+
+	void LlmService.ensureTopicSummary(
+		chatIdStr,
+		chatSettings.current_topic,
+	).catch(() => {});
 }
 
 function checkDirectInteraction(
@@ -240,15 +271,14 @@ export function registerChatHandlers(bot: Bot) {
 			};
 
 			// Direct interaction: reply immediately, serialized per chat
-			await withChatLock(chatIdStr, () =>
-				withTyping(ctx, () =>
-					generateAndSendReply(
-						ctx,
-						chatIdStr,
-						false,
-						msg.message_id,
-						targetMessage,
-					),
+			await runChatTurn(ctx, chatIdStr, msg.message_id, (queued) =>
+				generateAndSendReply(
+					ctx,
+					chatIdStr,
+					false,
+					msg.message_id,
+					targetMessage,
+					queued,
 				),
 			);
 			return;

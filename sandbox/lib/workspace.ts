@@ -1,19 +1,23 @@
 import {
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	readdirSync,
-	realpathSync,
 	rmSync,
 	statSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import {
 	MAX_OUTPUT_BYTES,
 	SAFE_SESSION_ID_REGEX,
 	SANDBOX_BASE_DIR,
 	SESSION_IDLE_TTL_MS,
 } from "./config";
+import {
+	getDirectorySizeBytes as computeDirectorySizeBytes,
+	resolveSafePath,
+} from "./safePath";
+
+export { resolveSafePath };
 
 const SKIPPED_QUOTA_DIRS = new Set([
 	"node_modules",
@@ -48,72 +52,8 @@ export function resolveWorkspace(sessionId?: string): {
 	return { workspaceDir: dir, isPersistent: false };
 }
 
-export function resolveSafePath(
-	workspaceDir: string,
-	relativePath: string,
-): string {
-	const clean = relativePath.trim();
-	if (
-		!clean ||
-		clean.includes("\0") ||
-		isAbsolute(clean) ||
-		clean.split(/[\\/]/).some((segment) => segment === "..")
-	) {
-		throw new Error(
-			"Access denied: Absolute paths and path traversal are forbidden.",
-		);
-	}
-	const normalizedWorkspace = resolve(workspaceDir);
-	const targetPath = resolve(normalizedWorkspace, clean);
-	const rel = relative(normalizedWorkspace, targetPath);
-
-	if (rel.startsWith("..") || isAbsolute(rel)) {
-		throw new Error(
-			"Access denied: Path traversal outside workspace is forbidden.",
-		);
-	}
-	// Existing symlinks must resolve inside the workspace. For new files,
-	// validate the nearest existing parent instead.
-	let existingPath = existsSync(targetPath) ? targetPath : dirname(targetPath);
-	while (!existsSync(existingPath) && existingPath !== normalizedWorkspace) {
-		existingPath = dirname(existingPath);
-	}
-	const realWorkspace = realpathSync(normalizedWorkspace);
-	const realExistingPath = realpathSync(existingPath);
-	const realRelative = relative(realWorkspace, realExistingPath);
-	if (realRelative.startsWith("..") || isAbsolute(realRelative)) {
-		throw new Error("Access denied: Symlink escapes workspace.");
-	}
-
-	if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
-		throw new Error("Access denied: Symbolic links are not writable.");
-	}
-
-	return targetPath;
-}
-
-/**
- * Symlink-safe recursive directory size calculation (uses `lstatSync` so
- * symlink loops can never hang or inflate quota).
- */
 export function getDirectorySizeBytes(dirPath: string): number {
-	let total = 0;
-	try {
-		const entries = readdirSync(dirPath);
-		for (const entry of entries) {
-			const fullPath = join(dirPath, entry);
-			try {
-				const stats = lstatSync(fullPath);
-				if (stats.isSymbolicLink()) continue;
-				if (stats.isFile()) {
-					total += stats.size;
-				} else if (stats.isDirectory() && !SKIPPED_QUOTA_DIRS.has(entry)) {
-					total += getDirectorySizeBytes(fullPath);
-				}
-			} catch {}
-		}
-	} catch {}
-	return total;
+	return computeDirectorySizeBytes(dirPath, SKIPPED_QUOTA_DIRS);
 }
 
 function getSessionLastActivityMs(sessionPath: string): number {

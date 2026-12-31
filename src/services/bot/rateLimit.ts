@@ -46,3 +46,18 @@ export function checkRateLimit(
 	timestamps.push(now);
 	return true;
 }
+
+const notifiedUntil = new Map<string, number>();
+
+/**
+ * Returns true at most once per `windowMs` for `key`, so a rate-limit notice
+ * doesn't become spam itself.
+ */
+export function shouldNotifyOnce(key: string, windowMs = 60_000): boolean {
+	const now = Date.now();
+	const until = notifiedUntil.get(key) ?? 0;
+	if (now < until) return false;
+	if (notifiedUntil.size > MAX_TRACKED_KEYS) notifiedUntil.clear();
+	notifiedUntil.set(key, now + windowMs);
+	return true;
+}

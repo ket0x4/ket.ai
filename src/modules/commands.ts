@@ -22,21 +22,22 @@ export function registerCommandHandlers(bot: Bot) {
 			`[Commands:help] User ${ctx.from?.id} (${ctx.from?.first_name}) invoked /help in chat ${ctx.chat?.id}`,
 		);
 		await ctx.reply(
-			"Available Commands & Capabilities:\n\n" +
-				"**Chat**: I respond if you reply to me directly or mention me in your message.\n" +
-				"**Spontaneous Participation**: I occasionally chime in on the group conversation when I have something relevant or witty to add.\n" +
-				"**Image & Voice Recognition**: I understand photos and listen to voice messages.\n" +
-				"**Management Commands**:\n" +
-				"• `/app` or `/admin` — Open Web Mini App Dashboard\n" +
-				"• `/remember <fact>` — Save a new fact to memory\n" +
-				"• `/spontaneous [on|off]` — Toggle spontaneous replies on or off (Admin)\n" +
-				"• `/prob [0-100|on|off]` — Set random reply probability (Admin)\n" +
-				"• `/reset` — Clear chat history and memory (Admin)\n" +
-				"• `/stop` — Cancel an in-progress response\n\n" +
-				"**Privacy Commands**:\n" +
-				"• `/optout` — Completely opt-out from bot processing & memories\n" +
-				"• `/optin` — Opt back in to bot interactions",
-			{ parse_mode: "Markdown" },
+			"<b>Available Commands &amp; Capabilities</b>\n\n" +
+				"<b>Chat</b>: I respond if you reply to me directly or mention me in your message.\n" +
+				"<b>Spontaneous Participation</b>: I occasionally chime in on the group conversation when I have something relevant or witty to add.\n" +
+				"<b>Media</b>: I understand photos, albums, voice messages, and documents.\n\n" +
+				"<b>Management Commands</b>:\n" +
+				"• <code>/app</code> or <code>/admin</code> — Open Web Mini App Dashboard\n" +
+				"• <code>/remember &lt;fact&gt;</code> — Save a new fact to memory\n" +
+				"• <code>/spontaneous [on|off]</code> — Toggle spontaneous replies (Admin)\n" +
+				"• <code>/prob [0-100|on|off]</code> — Set random reply probability (Admin)\n" +
+				"• <code>/reset_sandbox</code> — Clear sandbox workspace files (Admin)\n" +
+				"• <code>/reset</code> — Clear chat history and memory (Admin)\n" +
+				"• <code>/stop</code> — Cancel an in-progress response\n\n" +
+				"<b>Privacy Commands</b>:\n" +
+				"• <code>/optout</code> — Opt out from bot processing and memories\n" +
+				"• <code>/optin</code> — Opt back in to bot interactions",
+			{ parse_mode: "HTML" },
 		);
 	});
 

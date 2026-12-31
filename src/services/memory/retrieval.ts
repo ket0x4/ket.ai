@@ -249,31 +249,16 @@ async function queryMemories(
 		);
 	}
 
-	const normQuery =
-		queryEmbedding.length > 0 ? normalizeVector(queryEmbedding) : null;
-	const denseRanks = collectDenseRanks(chatId, options.senderUserId, normQuery);
-	const ftsRanks = collectFtsRanks(chatId, options.senderUserId, enrichedQuery);
-
-	const candidateIds = new Set<number>([
-		...denseRanks.keys(),
-		...ftsRanks.keys(),
-	]);
-	if (candidateIds.size === 0) return [];
-
-	const candidates = Repository.getMemoriesByIds([...candidateIds]);
 	const threshold = options.threshold ?? DEFAULT_SIMILARITY_THRESHOLD;
 	const topK = options.topK ?? DEFAULT_TOP_K;
-	const now = Math.floor(Date.now() / 1000);
-
-	const scored = scoreCandidates(
-		candidates,
+	const { scored, denseSize, ftsSize } = collectAndScoreCandidates(
 		chatId,
-		denseRanks,
-		ftsRanks,
-		normQuery !== null && denseRanks.size > 0,
+		enrichedQuery,
+		queryEmbedding,
 		threshold,
-		now,
+		options.senderUserId,
 	);
+	if (scored.length === 0) return [];
 
 	const { retrieved, selectedIds } = selectCandidates(
 		scored,
@@ -284,10 +269,44 @@ async function queryMemories(
 	if (selectedIds.length > 0) {
 		Repository.recordMemoryAccess(selectedIds);
 		logger.debug(
-			`[Memory RAG] Selected ${selectedIds.length} memory(ies) (dense=${denseRanks.size}, fts=${ftsRanks.size}, ids=[${selectedIds.join(",")}]).`,
+			`[Memory RAG] Selected ${selectedIds.length} memory(ies) (dense=${denseSize}, fts=${ftsSize}, ids=[${selectedIds.join(",")}]).`,
 		);
 	}
 	return retrieved;
+}
+
+function collectAndScoreCandidates(
+	chatId: string,
+	query: string,
+	queryEmbedding: number[],
+	threshold: number,
+	filterUserId?: number,
+) {
+	const normQuery =
+		queryEmbedding.length > 0 ? normalizeVector(queryEmbedding) : null;
+	const denseRanks = collectDenseRanks(chatId, filterUserId, normQuery);
+	const ftsRanks = collectFtsRanks(chatId, filterUserId, query);
+
+	const candidateIds = new Set<number>([
+		...denseRanks.keys(),
+		...ftsRanks.keys(),
+	]);
+	if (candidateIds.size === 0) {
+		return { scored: [], denseSize: 0, ftsSize: 0 };
+	}
+
+	const candidates = Repository.getMemoriesByIds([...candidateIds]);
+	const now = Math.floor(Date.now() / 1000);
+	const scored = scoreCandidates(
+		candidates,
+		chatId,
+		denseRanks,
+		ftsRanks,
+		normQuery !== null && denseRanks.size > 0,
+		threshold,
+		now,
+	);
+	return { scored, denseSize: denseRanks.size, ftsSize: ftsRanks.size };
 }
 
 /**
@@ -308,32 +327,14 @@ export async function searchMemoriesAgentic(
 	if (!cleanQuery) return [];
 
 	const queryEmbedding = await generateEmbedding(cleanQuery);
-	const normQuery =
-		queryEmbedding.length > 0 ? normalizeVector(queryEmbedding) : null;
-	const denseRanks = collectDenseRanks(
+	const { scored } = collectAndScoreCandidates(
 		chatId,
-		options?.filterUserId,
-		normQuery,
-	);
-	const ftsRanks = collectFtsRanks(chatId, options?.filterUserId, cleanQuery);
-
-	const candidateIds = new Set<number>([
-		...denseRanks.keys(),
-		...ftsRanks.keys(),
-	]);
-	if (candidateIds.size === 0) return [];
-
-	const candidates = Repository.getMemoriesByIds([...candidateIds]);
-	const now = Math.floor(Date.now() / 1000);
-	const scored = scoreCandidates(
-		candidates,
-		chatId,
-		denseRanks,
-		ftsRanks,
-		normQuery !== null && denseRanks.size > 0,
+		cleanQuery,
+		queryEmbedding,
 		0.42,
-		now,
+		options?.filterUserId,
 	);
+	if (scored.length === 0) return [];
 
 	const limit = Math.min(15, Math.max(1, options?.topK ?? 8));
 	const filtered = scored.filter((item) => {

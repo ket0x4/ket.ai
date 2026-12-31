@@ -211,10 +211,12 @@ async function runExecutionPipeline(
 			workspaceDir,
 			params.code,
 			params.timeout,
-			hooks.onStdout,
-			hooks.onStderr,
-			(cancel) => {
-				execution.cancel = cancel;
+			{
+				onStdout: hooks.onStdout,
+				onStderr: hooks.onStderr,
+				onCancel: (cancel) => {
+					execution.cancel = cancel;
+				},
 			},
 		);
 		capturedCharts = kernelRes.capturedCharts;

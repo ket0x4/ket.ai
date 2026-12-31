@@ -11,6 +11,20 @@ export const MESSAGES = {
 	image_processing_failed:
 		"Got confused while looking at the photo, try again later.",
 	not_authorized_command: "Only group admins or my owner can use this command!",
+	queued_note: "Queued, finishing the previous one.",
+	working_note: "Working on it…",
+	generation_timed_out:
+		"Timed out after {duration}. Try again or ask for something smaller.",
+	delivery_failed: "Something broke while sending my reply. Try again.",
+	user_rate_limited: "Slow down a bit, I'll answer again in a minute.",
+	chat_rate_limited: "Too many requests here, give me a minute.",
+	voice_transcribing: "Listening…",
+	voice_empty_transcript:
+		"I couldn't hear any clear speech in that voice message. Can you try again?",
+	voice_processing_failed:
+		"Failed to process your voice message. Please try again later.",
+	document_processing_failed:
+		"I ran into an issue while analyzing the document, please try again.",
 } as const;
 
 export type Messages = { [K in keyof typeof MESSAGES]: string };

@@ -356,14 +356,18 @@ function evictLruKernelIfNeeded(): void {
 	}
 }
 
+interface KernelExecuteCallbacks {
+	onStdout?: (chunk: string) => void;
+	onStderr?: (chunk: string) => void;
+	onCancel?: (cancel: () => void) => void;
+}
+
 export async function executeInPythonKernel(
 	sessionId: string,
 	workspaceDir: string,
 	code: string,
 	timeoutMs: number,
-	onStdout?: (chunk: string) => void,
-	onStderr?: (chunk: string) => void,
-	onCancel?: (cancel: () => void) => void,
+	callbacks?: KernelExecuteCallbacks,
 ): Promise<KernelExecutionResult> {
 	let kernel = kernels.get(sessionId);
 	if (kernel && !kernel.isAlive()) {
@@ -382,9 +386,9 @@ export async function executeInPythonKernel(
 	const result = await kernel.execute(
 		code,
 		timeoutMs,
-		onStdout,
-		onStderr,
-		onCancel,
+		callbacks?.onStdout,
+		callbacks?.onStderr,
+		callbacks?.onCancel,
 	);
 	if (!kernel.isAlive()) {
 		kernels.delete(sessionId);

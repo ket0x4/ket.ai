@@ -4,18 +4,12 @@ import { Repository } from "../../db/repository/index";
 import { bot } from "../../services/bot/index";
 import { isPlaceholderChatTitle } from "../../utils/chatTitle";
 import logger from "../../utils/logger";
-import { extractTelegramChatTitle } from "../../utils/message";
+import { fetchTelegramChatTitle } from "../../utils/message";
 import { errorResponse, jsonResponse } from "../http";
 
 async function fetchTelegramTitle(chatId: string): Promise<string | null> {
-	try {
-		const tgChat = await bot.api.getChat(chatId);
-		const title = extractTelegramChatTitle(tgChat);
-		return title || null;
-	} catch {
-		// Ignore Telegram API fetch errors
-	}
-	return null;
+	const title = await fetchTelegramChatTitle(bot.api, chatId);
+	return title || null;
 }
 
 function getRecentUserFallback(chatId: string): string {

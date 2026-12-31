@@ -251,6 +251,19 @@ function buildSpontaneousMessages(
 }
 
 /** Builds the full ChatMessage[] prompt payload for the current turn. */
+function buildPriorHistoryContext(
+	history: MessageRow[],
+	chatId?: string,
+): { msgMap: Map<number, MessageRow>; historySubset: MessageRow[] } {
+	const msgMap = new Map<number, MessageRow>();
+	for (const m of history) {
+		msgMap.set(m.message_id, m);
+	}
+	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
+	const historySubset = resolveAnchoredHistorySubset(chatId, history, maxPrior);
+	return { msgMap, historySubset };
+}
+
 export function buildConversationalMessages(
 	history: MessageRow[],
 	options: GenerateResponseOptions,
@@ -275,16 +288,9 @@ export function buildConversationalMessages(
 
 	const messages: ChatMessage[] = [];
 	const lastMsg = history[history.length - 1];
-	const msgMap = new Map<number, MessageRow>();
-	for (const m of history) {
-		msgMap.set(m.message_id, m);
-	}
-
-	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
-	const historySubset = resolveAnchoredHistorySubset(
-		options.chatId,
+	const { msgMap, historySubset } = buildPriorHistoryContext(
 		history,
-		maxPrior,
+		options.chatId,
 	);
 
 	for (const [userMsg, botMsg] of extractBotExchangePairs(
@@ -345,15 +351,9 @@ function formatBackgroundChatSection(
 	options: GenerateResponseOptions,
 ): string | undefined {
 	if (options.isSpontaneous || history.length <= 1) return undefined;
-	const msgMap = new Map<number, MessageRow>();
-	for (const m of history) {
-		msgMap.set(m.message_id, m);
-	}
-	const maxPrior = Math.max(1, CONFIG.CHAT_HISTORY_LIMIT - 1);
-	const historySubset = resolveAnchoredHistorySubset(
-		options.chatId,
+	const { msgMap, historySubset } = buildPriorHistoryContext(
 		history,
-		maxPrior,
+		options.chatId,
 	);
 	const pairedIds = new Set(
 		extractBotExchangePairs(historySubset, msgMap)
@@ -479,7 +479,9 @@ interface MediaFallbacks {
 
 export function resolveMediaFallbacks(
 	document?: PreparedDocumentContext,
-	effectiveMedia?: { buffer: Buffer; mimeType: string },
+	effectiveMedia?:
+		| { buffer: Buffer; mimeType: string }
+		| Array<{ buffer: Buffer; mimeType: string }>,
 ): MediaFallbacks {
 	if (document) {
 		return {
@@ -491,8 +493,14 @@ export function resolveMediaFallbacks(
 		};
 	}
 
-	if (effectiveMedia) {
-		const isAudio = effectiveMedia.mimeType.toLowerCase().startsWith("audio/");
+	const mediaItems = Array.isArray(effectiveMedia)
+		? effectiveMedia
+		: effectiveMedia
+			? [effectiveMedia]
+			: [];
+
+	if (mediaItems.length > 0) {
+		const isAudio = mediaItems[0].mimeType.toLowerCase().startsWith("audio/");
 		if (isAudio) {
 			return {
 				instruction:
@@ -500,6 +508,14 @@ export function resolveMediaFallbacks(
 				fallbackEmpty: "I listened to the audio, but didn't know what to say.",
 				fallbackError: "Couldn't process the audio, please try again.",
 				mediaFallbackText: "[Audio]",
+			};
+		}
+		if (mediaItems.length > 1) {
+			return {
+				instruction: `The user sent ${mediaItems.length} photos together. Analyze them and answer their message/question, or make a natural, fitting comment about them in the context of the conversation.`,
+				fallbackEmpty: CONFIG.MESSAGES.empty_image_fallback,
+				fallbackError: CONFIG.MESSAGES.error_image_fallback,
+				mediaFallbackText: "[Photos]",
 			};
 		}
 		return {

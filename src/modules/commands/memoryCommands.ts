@@ -50,9 +50,9 @@ export function registerMemoryCommands(bot: Bot): void {
 
 		if (!fact) {
 			await ctx.reply(
-				"Usage: `/remember <fact>` or reply to a message with `/remember`.",
+				"Usage: <code>/remember &lt;fact&gt;</code> or reply to a message with <code>/remember</code>.",
 				{
-					parse_mode: "Markdown",
+					parse_mode: "HTML",
 					reply_to_message_id: ctx.message?.message_id,
 				},
 			);

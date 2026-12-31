@@ -4,24 +4,8 @@ import { CONFIG } from "../../config/index";
 import { Repository } from "../../db/repository";
 import { abortGeneration } from "../../services/bot/generation";
 import logger from "../../utils/logger";
-import { extractTelegramChatTitle } from "../../utils/message";
+import { escapeHtml, fetchTelegramChatTitle } from "../../utils/message";
 import { isAuthorized, isOwnerOrCreator } from "./auth";
-
-async function fetchTelegramChatTitle(
-	api: Context["api"],
-	chatId: string,
-): Promise<string> {
-	try {
-		const tgChat = await api.getChat(chatId);
-		return extractTelegramChatTitle(tgChat);
-	} catch (e) {
-		logger.debug(
-			`[/allow] Could not fetch Telegram chat title for ${chatId}:`,
-			e,
-		);
-	}
-	return "";
-}
 
 function parseToggleArg(arg?: string): boolean | null {
 	if (!arg) return null;
@@ -42,12 +26,12 @@ async function replySpontaneousStatus(
 	const isEnabled = (chat?.spontaneous_enabled ?? 1) !== 0;
 	const pct = Math.round((chat?.reply_probability ?? 0.05) * 100);
 	const globalNote = !CONFIG.ENABLE_SPONTANEOUS_REPLIES
-		? " _(Note: globally disabled by bot owner)_"
+		? " <i>(Note: globally disabled by bot owner)</i>"
 		: "";
 
 	await ctx.reply(
-		`Spontaneous replies are currently **${isEnabled ? "ON" : "OFF"}**${globalNote} (probability: ${pct}%).\nUsage: \`/spontaneous on\` or \`/spontaneous off\``,
-		{ parse_mode: "Markdown" },
+		`Spontaneous replies are currently <b>${isEnabled ? "ON" : "OFF"}</b>${globalNote} (probability: ${pct}%).\nUsage: <code>/spontaneous on</code> or <code>/spontaneous off</code>`,
+		{ parse_mode: "HTML" },
 	);
 }
 
@@ -74,9 +58,9 @@ async function handleSpontaneousToggle(
 	);
 	await ctx.reply(
 		enable
-			? `Spontaneous replies turned **ON** (probability: ${pct}%).`
-			: "Spontaneous replies turned **OFF**. I will only reply when mentioned or replied to directly.",
-		{ parse_mode: "Markdown" },
+			? `Spontaneous replies turned <b>ON</b> (probability: ${pct}%).`
+			: "Spontaneous replies turned <b>OFF</b>. I will only reply when mentioned or replied to directly.",
+		{ parse_mode: "HTML" },
 	);
 }
 
@@ -91,9 +75,10 @@ async function applyProbabilityPercentage(
 		probabilityValue < 0 ||
 		probabilityValue > 100
 	) {
-		await ctx.reply("Enter a percentage between 0 and 100, or `on` / `off`.", {
-			parse_mode: "Markdown",
-		});
+		await ctx.reply(
+			"Enter a percentage between 0 and 100, or <code>on</code> / <code>off</code>.",
+			{ parse_mode: "HTML" },
+		);
 		return;
 	}
 
@@ -107,10 +92,19 @@ async function applyProbabilityPercentage(
 	);
 	await ctx.reply(
 		nextEnabled
-			? `Spontaneous reply probability updated to ${probabilityValue}% (**ON**).`
-			: "Spontaneous replies turned **OFF** (0%).",
-		{ parse_mode: "Markdown" },
+			? `Spontaneous reply probability updated to ${probabilityValue}% (<b>ON</b>).`
+			: "Spontaneous replies turned <b>OFF</b> (0%).",
+		{ parse_mode: "HTML" },
 	);
+}
+
+async function requireAuthorizedChat(ctx: Context): Promise<string | null> {
+	if (!ctx.chat) return null;
+	if (!(await isAuthorized(ctx))) {
+		await ctx.reply(CONFIG.MESSAGES.not_authorized_command);
+		return null;
+	}
+	return ctx.chat.id.toString();
 }
 
 export function registerGroupCommands(bot: Bot): void {
@@ -132,12 +126,8 @@ export function registerGroupCommands(bot: Bot): void {
 	});
 
 	bot.command(["reset_sandbox", "clear_session"], async (ctx) => {
-		if (!ctx.chat) return;
-		if (!(await isAuthorized(ctx))) {
-			await ctx.reply(CONFIG.MESSAGES.not_authorized_command);
-			return;
-		}
-		const chatId = ctx.chat.id.toString();
+		const chatId = await requireAuthorizedChat(ctx);
+		if (!chatId) return;
 		await resetWorkspace({ sessionId: chatId });
 		logger.info(
 			`[Commands:reset_sandbox] Reset sandbox workspace for chat ${chatId} by user ${ctx.from?.id}`,
@@ -168,7 +158,11 @@ export function registerGroupCommands(bot: Bot): void {
 			return;
 		}
 
-		const title = await fetchTelegramChatTitle(ctx.api, targetChatId);
+		const title = await fetchTelegramChatTitle(
+			ctx.api,
+			targetChatId,
+			"[/allow]",
+		);
 		const chat = Repository.getChat(targetChatId);
 		if (!chat) {
 			Repository.createChat(targetChatId, title, true);
@@ -177,14 +171,15 @@ export function registerGroupCommands(bot: Bot): void {
 			if (title) Repository.updateChatSettings(targetChatId, { title });
 		}
 
+		const escapedId = escapeHtml(targetChatId);
 		const chatLabel = title
-			? `"${title}" (\`${targetChatId}\`)`
-			: `group ID \`${targetChatId}\``;
+			? `"${escapeHtml(title)}" (<code>${escapedId}</code>)`
+			: `group ID <code>${escapedId}</code>`;
 		logger.info(
 			`[Commands:allow] Chat permission granted to ${targetChatId} by owner ${ctx.from?.id}`,
 		);
 		await ctx.reply(`[OK] Chat permission granted to ${chatLabel}.`, {
-			parse_mode: "Markdown",
+			parse_mode: "HTML",
 		});
 	});
 
@@ -200,18 +195,14 @@ export function registerGroupCommands(bot: Bot): void {
 			`[Commands:disallow] Chat permission revoked for ${targetChatId} by owner ${ctx.from?.id}`,
 		);
 		await ctx.reply(
-			`[Denied] Chat permission revoked for group ID \`${targetChatId}\`.`,
-			{ parse_mode: "Markdown" },
+			`[Denied] Chat permission revoked for group ID <code>${escapeHtml(targetChatId)}</code>.`,
+			{ parse_mode: "HTML" },
 		);
 	});
 
 	bot.command(["spontaneous", "chime"], async (ctx) => {
-		if (!ctx.chat) return;
-		if (!(await isAuthorized(ctx))) {
-			await ctx.reply(CONFIG.MESSAGES.not_authorized_command);
-			return;
-		}
-		const chatId = ctx.chat.id.toString();
+		const chatId = await requireAuthorizedChat(ctx);
+		if (!chatId) return;
 		const arg = ctx.match?.trim().toLowerCase();
 		if (!arg) {
 			await replySpontaneousStatus(ctx, chatId);
@@ -222,19 +213,16 @@ export function registerGroupCommands(bot: Bot): void {
 			await handleSpontaneousToggle(ctx, chatId, toggleVal);
 			return;
 		}
-		await ctx.reply("Usage: `/spontaneous on` or `/spontaneous off`", {
-			parse_mode: "Markdown",
-		});
+		await ctx.reply(
+			"Usage: <code>/spontaneous on</code> or <code>/spontaneous off</code>",
+			{ parse_mode: "HTML" },
+		);
 	});
 
 	bot.command("prob", async (ctx) => {
-		if (!ctx.chat) return;
-		if (!(await isAuthorized(ctx))) {
-			await ctx.reply(CONFIG.MESSAGES.not_authorized_command);
-			return;
-		}
+		const chatId = await requireAuthorizedChat(ctx);
+		if (!chatId) return;
 		const matchValue = ctx.match?.trim().toLowerCase();
-		const chatId = ctx.chat.id.toString();
 		if (!matchValue) {
 			await replySpontaneousStatus(ctx, chatId);
 			return;

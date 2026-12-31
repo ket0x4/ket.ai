@@ -18,13 +18,18 @@ export interface LlmUsageContext {
 	callType?: TokenCallType;
 }
 
+export interface MediaPayload {
+	buffer: Buffer;
+	mimeType: string;
+}
+
 export interface ChatMessage {
 	role: "system" | "user" | "assistant" | "tool";
 	content?: string | null;
 	toolCalls?: RawFunctionCall[];
 	toolCallId?: string;
 	toolName?: string;
-	media?: { buffer: Buffer; mimeType: string };
+	media?: MediaPayload | MediaPayload[];
 }
 
 export interface LlmChatOptions {
@@ -92,7 +97,7 @@ export interface GenerateReplyOptions {
 	topicSummary: string | null;
 	isSpontaneous?: boolean;
 	chatId?: string;
-	media?: { buffer: Buffer; mimeType: string };
+	media?: MediaPayload | MediaPayload[];
 	document?: PreparedDocumentContext;
 	targetMessage?: TargetMessageInfo;
 	onEvent?: AgentEventHandler;
@@ -108,7 +113,7 @@ export interface GenerateResponseOptions {
 	isSpontaneous?: boolean;
 	instruction?: string;
 	personaPrompt?: string;
-	media?: { buffer: Buffer; mimeType: string };
+	media?: MediaPayload | MediaPayload[];
 	document?: PreparedDocumentContext;
 	fallbackEmpty: string;
 	fallbackError: string;

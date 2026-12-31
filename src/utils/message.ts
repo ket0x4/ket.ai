@@ -4,8 +4,12 @@ import logger from "./logger";
 
 const TELEGRAM_MAX_LENGTH = 4096;
 
-function findSplitPoint(text: string, limit: number): number {
-	const minThreshold = limit * 0.5;
+export function findSplitPoint(
+	text: string,
+	limit: number,
+	options: { minRatio?: number; preferSentence?: boolean } = {},
+): number {
+	const minThreshold = limit * (options.minRatio ?? 0.5);
 
 	// Prefer splitting at a paragraph break
 	const paraBreak = text.lastIndexOf("\n\n", limit);
@@ -17,6 +21,13 @@ function findSplitPoint(text: string, limit: number): number {
 	const lineBreak = text.lastIndexOf("\n", limit);
 	if (lineBreak > minThreshold) {
 		return lineBreak + 1;
+	}
+
+	if (options.preferSentence) {
+		const sentenceBreak = text.lastIndexOf(". ", limit);
+		if (sentenceBreak > minThreshold) {
+			return sentenceBreak + 1;
+		}
 	}
 
 	// Last resort: split at a space
@@ -31,7 +42,7 @@ function findSplitPoint(text: string, limit: number): number {
 /**
  * Escapes special HTML characters (&, <, >) for safe Telegram HTML parsing.
  */
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
 	return text
 		.replace(/&/g, "&amp;")
 		.replace(/</g, "&lt;")
@@ -127,17 +138,22 @@ function convertBlockquotes(text: string): string {
 	const lines = text.split("\n");
 	const out: string[] = [];
 	let quoteBuffer: string[] = [];
+	let expandable = false;
 
 	const flushQuote = () => {
 		if (quoteBuffer.length === 0) return;
-		out.push(`<blockquote>${quoteBuffer.join("\n")}</blockquote>`);
+		const tag = expandable ? "<blockquote expandable>" : "<blockquote>";
+		out.push(`${tag}${quoteBuffer.join("\n")}</blockquote>`);
 		quoteBuffer = [];
+		expandable = false;
 	};
 
 	for (const line of lines) {
-		const match = line.match(/^&gt;\s?(.*)$/);
+		// ">! text" starts an expandable (collapsed) quote.
+		const match = line.match(/^&gt;(!)?\s?(.*)$/);
 		if (match) {
-			quoteBuffer.push(match[1] ?? "");
+			if (match[1] && quoteBuffer.length === 0) expandable = true;
+			quoteBuffer.push(match[2] ?? "");
 		} else {
 			flushQuote();
 			out.push(line);
@@ -322,7 +338,29 @@ interface SendOptions {
 	parse_mode?: ParseMode;
 }
 
-function getTelegramRetryAfterMs(err: unknown): number | null {
+export interface SendResult {
+	/** True when `edit_message_id` was successfully edited with the first chunk. */
+	edited: boolean;
+}
+
+/**
+ * Turns a Telegram HTML chunk back into readable plain text, used when
+ * Telegram rejects the HTML so users never see raw tags.
+ */
+function htmlToPlain(html: string): string {
+	return html
+		.replace(/<a href="([^"]*)">([\s\S]*?)<\/a>/g, "$2 ($1)")
+		.replace(/<[^>]+>/g, "")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, '"')
+		.replace(/&amp;/g, "&");
+}
+
+export function getTelegramRetryAfterMs(
+	err: unknown,
+	defaultSec = 5,
+): number | null {
 	const rec = err as {
 		error_code?: number;
 		parameters?: { retry_after?: number };
@@ -330,7 +368,7 @@ function getTelegramRetryAfterMs(err: unknown): number | null {
 	if (rec?.error_code === 429) {
 		const sec = rec.parameters?.retry_after;
 		const clampedSec = Math.min(
-			typeof sec === "number" && sec > 0 ? sec + 1 : 5,
+			typeof sec === "number" && sec > 0 ? sec + 1 : defaultSec,
 			30,
 		);
 		return clampedSec * 1000;
@@ -381,7 +419,8 @@ async function tryEditStatusMessage(
 		);
 		if (parseMode) {
 			try {
-				await ctx.api.editMessageText(chatId, messageId, chunk);
+				const plain = parseMode === "HTML" ? htmlToPlain(chunk) : chunk;
+				await ctx.api.editMessageText(chatId, messageId, plain);
 				return true;
 			} catch (fallbackEditErr) {
 				logger.warn(
@@ -400,7 +439,6 @@ async function sendChunkWithFallback(
 	options: SendOptions,
 	parseMode?: ParseMode,
 	isFirst = false,
-	rawChunk?: string,
 ): Promise<void> {
 	const replyTo = isFirst ? options.reply_to_message_id : undefined;
 	try {
@@ -429,7 +467,7 @@ async function sendChunkWithFallback(
 				`[Message] Failed to send message with parse_mode '${parseMode}'. Falling back to plain text reply:`,
 				e,
 			);
-			await ctx.reply(rawChunk || chunk, {
+			await ctx.reply(parseMode === "HTML" ? htmlToPlain(chunk) : chunk, {
 				...options,
 				parse_mode: undefined,
 				reply_to_message_id: replyTo,
@@ -444,29 +482,18 @@ function prepareMessageChunks(
 	text: string,
 	isHtmlMode: boolean,
 	parseMode?: ParseMode,
-): { chunks: string[]; rawChunks: string[] } {
-	const rawChunks = splitMessage(text);
-	if (rawChunks.length === 0) {
-		return { chunks: [], rawChunks: [] };
-	}
+): string[] {
+	if (!text?.trim()) return [];
 
 	if (isHtmlMode) {
-		const htmlText = markdownToTelegramHtml(text);
-		const rawHtmlChunks = splitMessage(htmlText);
-		return {
-			chunks: balanceHtmlTags(rawHtmlChunks),
-			rawChunks,
-		};
+		return balanceHtmlTags(splitMessage(markdownToTelegramHtml(text)));
 	}
 
+	const rawChunks = splitMessage(text);
 	if (parseMode === "Markdown" || parseMode === "MarkdownV2") {
-		return {
-			chunks: balanceCodeFences(rawChunks),
-			rawChunks,
-		};
+		return balanceCodeFences(rawChunks);
 	}
-
-	return { chunks: rawChunks, rawChunks };
+	return rawChunks;
 }
 
 /**
@@ -480,8 +507,9 @@ export async function sendLongMessage(
 	ctx: Context,
 	text: string,
 	options: SendOptions = {},
-): Promise<void> {
-	if (!text?.trim()) return;
+): Promise<SendResult> {
+	const result: SendResult = { edited: false };
+	if (!text?.trim()) return result;
 
 	const isHtmlMode =
 		options.parse_mode === "HTML" || options.parse_mode === undefined;
@@ -489,17 +517,12 @@ export async function sendLongMessage(
 		? "HTML"
 		: options.parse_mode;
 
-	const { chunks, rawChunks } = prepareMessageChunks(
-		text,
-		isHtmlMode,
-		parseMode,
-	);
-	if (chunks.length === 0) return;
+	const chunks = prepareMessageChunks(text, isHtmlMode, parseMode);
+	if (chunks.length === 0) return result;
 
 	for (let i = 0; i < chunks.length; i++) {
 		const isFirst = i === 0;
 		const chunk = chunks[i];
-		const rawChunk = rawChunks[i] || chunk;
 
 		if (isFirst && options.edit_message_id && ctx.chat) {
 			const edited = await tryEditStatusMessage(
@@ -509,18 +532,15 @@ export async function sendLongMessage(
 				chunk,
 				parseMode,
 			);
-			if (edited) continue;
+			if (edited) {
+				result.edited = true;
+				continue;
+			}
 		}
 
-		await sendChunkWithFallback(
-			ctx,
-			chunk,
-			options,
-			parseMode,
-			isFirst,
-			rawChunk,
-		);
+		await sendChunkWithFallback(ctx, chunk, options, parseMode, isFirst);
 	}
+	return result;
 }
 
 /**
@@ -538,6 +558,28 @@ export function extractTelegramChatTitle(tgChat: {
 			? `${tgChat.first_name} ${tgChat.last_name}`
 			: tgChat.first_name;
 		return tgChat.username ? `${fullName} (@${tgChat.username})` : fullName;
+	}
+	return "";
+}
+
+/**
+ * Fetches a Telegram chat's friendly title via `api.getChat`, returning `""` on failure.
+ */
+export async function fetchTelegramChatTitle(
+	api: Context["api"],
+	chatId: string,
+	logContext?: string,
+): Promise<string> {
+	try {
+		const tgChat = await api.getChat(chatId);
+		return extractTelegramChatTitle(tgChat);
+	} catch (e) {
+		if (logContext) {
+			logger.debug(
+				`${logContext} Could not fetch Telegram chat title for ${chatId}:`,
+				e,
+			);
+		}
 	}
 	return "";
 }
