@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import math
 import os
+import platform
 import secrets
 import time
 from typing import Any
@@ -20,9 +21,22 @@ from huggingface_hub import hf_hub_download
 from pydantic import BaseModel, Field
 from tokenizers import Tokenizer
 
-RERANKER_REPO = os.getenv("RERANKER_REPO", "onnx-community/bge-reranker-v2-m3-ONNX")
-RERANKER_ONNX_FILE = os.getenv("RERANKER_ONNX_FILE", "onnx/model_int8.onnx")
-RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "512"))
+def resolve_default_reranker_file(raw_value: str) -> str:
+    if raw_value and raw_value != "auto":
+        return raw_value
+    arch = platform.machine().lower()
+    if arch in ("arm64", "aarch64"):
+        return "onnx/model_qint8_arm64.onnx"
+    return "onnx/model_quint8_avx2.onnx"
+
+
+RERANKER_REPO = os.getenv(
+    "RERANKER_REPO", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+)
+RERANKER_ONNX_FILE = resolve_default_reranker_file(
+    os.getenv("RERANKER_ONNX_FILE", "auto")
+)
+RERANKER_MAX_LENGTH = int(os.getenv("RERANKER_MAX_LENGTH", "256"))
 RERANKER_AUTH_TOKEN = os.getenv("RERANKER_AUTH_TOKEN", "").strip()
 ORT_THREADS = int(os.getenv("ORT_THREADS", "2"))
 

@@ -11,7 +11,7 @@
 		"embedding_base_url": "",
 		"embedding_model": "text-embedding-3-small",
 		"reranker_url": "http://ket-reranker:8080",
-		"reranker_timeout_ms": 350,
+		"reranker_timeout_ms": 1500,
 		"reranker_min_score": 0.35,
 		"enable_query_rewrite": true,
 		"transcribe_model": "whisper-1",

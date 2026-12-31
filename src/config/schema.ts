@@ -323,9 +323,9 @@ export const configSchema = {
 	}),
 	RERANKER_TIMEOUT_MS: numberField({
 		path: ["llm", "reranker_timeout_ms"],
-		default: 350,
+		default: 1500,
 		min: 50,
-		max: 5000,
+		max: 10000,
 		integer: true,
 	}),
 	RERANKER_MIN_SCORE: numberField({
